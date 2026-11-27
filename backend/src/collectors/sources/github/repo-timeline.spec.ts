@@ -222,6 +222,26 @@ describe('planRekey', () => {
     expect(d.kind).toBe('unresolved');
   });
 
+  it('a legacy-id holder is classified like any other holder', () => {
+    const legacy = 'github:legacy:o/r:commit:x';
+    const holders = new Map([
+      [legacy, holder({ id: 'L', name: 'o/r', collectedAt: newer })],
+    ]);
+    const args = (name: string) => ({
+      target: legacy,
+      row: { name, collectedAt: old },
+      holders,
+    });
+    expect(planRekey(args('o/other'))).toEqual({
+      kind: 'alias',
+      key: `${legacy}#alias:o/other`,
+    });
+    expect(planRekey(args('o/r'))).toEqual({
+      kind: 'pre-a2',
+      key: `${legacy}#pre-a2`,
+    });
+  });
+
   it('a holder with no name is unresolved', () => {
     const d = plan('athmahealth/pas', [[T, holder({ name: null })]]);
     expect(d).toMatchObject({

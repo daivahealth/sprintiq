@@ -186,7 +186,7 @@ Both webhook receivers and pollers normalize into one **canonical envelope** tha
 {
   "schema_version": "1.0",
   "event_id": "evt_01H...",            // unique per collected delivery (ULID)
-  "idempotency_key": "github:acme/payments:pr:4521:merged",  // deterministic per logical event
+  "idempotency_key": "github:1271020243:pr:4521:merged",  // deterministic per logical event
   "source_system": "github",
   "connection_id": "conn_8f...",        // which registered connection (BC-0)
   "collection_mode": "webhook",         // webhook | poll | backfill
@@ -194,7 +194,7 @@ Both webhook receivers and pollers normalize into one **canonical envelope** tha
   "occurred_at": "2026-06-30T10:00:00.000Z",  // when it happened in the source
   "collected_at": "2026-06-30T10:00:01.200Z", // when the collector ingested it
   "external_refs": {                    // raw source identifiers (VARCHAR, never UUID)
-    "repo": "acme/payments", "pr_number": "4521", "org": "acme"
+    "repo": "acme/payments", "repo_id": "1271020243", "pr_number": "4521", "org": "acme"
   },
   "actor": { "source_login": "jdoe", "email": "jdoe@acme.com", "display_name": "Jane Doe" },
   "data": { /* event-type-specific, see §6 */ }
@@ -227,14 +227,14 @@ Arrives at `POST /webhooks/github` (or via the GitHub poller during reconciliati
 {
   "schema_version": "1.0",
   "event_id": "evt_01J9...",
-  "idempotency_key": "github:acme/payments:pr:4521:merged",
+  "idempotency_key": "github:1271020243:pr:4521:merged",
   "source_system": "github",
   "connection_id": "conn_8f2a",
   "collection_mode": "webhook",
   "event_type": "code.pull_request.merged",
   "occurred_at": "2026-06-30T10:00:00.000Z",
   "collected_at": "2026-06-30T10:00:01.200Z",
-  "external_refs": { "org": "acme", "repo": "acme/payments", "pr_number": "4521" },
+  "external_refs": { "org": "acme", "repo": "acme/payments", "repo_id": "1271020243", "pr_number": "4521" },
   "actor": { "source_login": "jdoe", "email": "jdoe@acme.com", "display_name": "Jane Doe" },
   "data": {
     "title": "PAY-2231 fix idempotent capture on retry",
