@@ -20,8 +20,14 @@ import {
 import {
   RepoPath,
   decideRepoPath,
-  isGithubRateLimited,
 } from '../src/collectors/sources/github/repo-identity-decision';
+import {
+  API,
+  CurrentLookup,
+  githubGet,
+  lookupCurrent,
+} from './github-repo-identity/github-api';
+import { runMergeAliases } from './github-repo-identity/merge-aliases';
 
 /**
  * Back-fills the GitHub repository id (`repoId`) onto historical GitHub rows
@@ -53,6 +59,10 @@ import {
  *  - A name neither GitHub nor the audit log knows gets `legacy:{name}` —
  *    reported, never guessed.
  *
+ * `--merge-aliases` is a separate mode (scripts/github-repo-identity/merge-aliases.ts):
+ * a renamed repo (prr → pas) holds the same PRs/commits under both names, so
+ * alias rows are merged onto GitHub's current name before repo-id unique keys.
+ *
  * Report-first: the default run writes nothing to the database. `--apply`
  * fills only rows whose `repoId` IS NULL, one transaction per repo name, and
  * records one `audit_log` row for the run. Raw-event payloads are never edited.
@@ -61,9 +71,6 @@ import {
 
 const AUDIT_ACTION = 'collectors.github_repo_identity.backfill';
 const ACTOR_ID = 'script:github-repo-identity';
-const API = 'https://api.github.com';
-/** Stop before a run could exhaust a token's hourly REST budget. */
-const MIN_RATE_REMAINING = 100;
 
 type Table =
   | 'code_pull_request'
@@ -88,6 +95,7 @@ interface Args {
   tenantId: string;
   apply: boolean;
   allowPartial: boolean;
+  mergeAliases: boolean;
   out: string;
 }
 
@@ -95,11 +103,13 @@ function parseArgs(argv: string[]): Args {
   let tenantId = '';
   let apply = false;
   let allowPartial = false;
+  let mergeAliases = false;
   let out = './github-repo-identity-report.json';
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--apply') apply = true;
     else if (a === '--allow-partial') allowPartial = true;
+    else if (a === '--merge-aliases') mergeAliases = true;
     else if (a === '--tenant') tenantId = argv[++i] ?? '';
     else if (a.startsWith('--tenant=')) tenantId = a.slice('--tenant='.length);
     else if (a === '--out') out = argv[++i] ?? out;
@@ -109,91 +119,13 @@ function parseArgs(argv: string[]): Args {
   if (!tenantId) throw new Error('--tenant <tenantId> is required');
   if (allowPartial && !apply)
     throw new Error('--allow-partial only applies with --apply');
-  return { tenantId, apply, allowPartial, out };
+  return { tenantId, apply, allowPartial, mergeAliases, out };
 }
 
 // ---------------------------------------------------------------------------
 // GitHub reads
 // ---------------------------------------------------------------------------
 
-/** Set once GitHub rate-limits this run; every later read is then an error, not a request. */
-let rateLimited = false;
-
-async function githubGet(
-  url: string,
-  token: string,
-): Promise<{
-  status: number;
-  body: unknown;
-  next: string | null;
-  rateLimited: boolean;
-}> {
-  if (rateLimited) {
-    return { status: 0, body: null, next: null, rateLimited: true };
-  }
-  const res = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28',
-      'User-Agent': 'sprintiq-github-repo-identity',
-    },
-  });
-  const remaining = Number(res.headers.get('x-ratelimit-remaining'));
-  if (
-    res.headers.has('x-ratelimit-remaining') &&
-    remaining < MIN_RATE_REMAINING
-  ) {
-    const reset = Number(res.headers.get('x-ratelimit-reset')) * 1000;
-    throw new Error(
-      `GitHub rate limit low (${remaining} left, resets ${new Date(reset).toISOString()}) — stopping before exhausting it. Re-run after the reset.`,
-    );
-  }
-  const link = res.headers.get('link') ?? '';
-  const next = /<([^>]+)>;\s*rel="next"/.exec(link)?.[1] ?? null;
-  const body = res.status === 204 ? null : await res.json().catch(() => null);
-  // A primary/secondary rate limit (403/429) is an error that blocks --apply,
-  // never a "not found" or a missing permission.
-  if (isGithubRateLimited(res.status, res.headers, body)) {
-    rateLimited = true;
-    return { status: res.status, body, next: null, rateLimited: true };
-  }
-  return { status: res.status, body, next, rateLimited: false };
-}
-
-interface CurrentLookup {
-  currentId: string | null;
-  /** ok | not_found | no_token | error:<status> */
-  lookup: string;
-  /** GitHub's full_name when it differs (a renamed repo redirects). */
-  canonicalName?: string;
-}
-
-async function lookupCurrent(
-  name: string,
-  token: string,
-): Promise<CurrentLookup> {
-  if (!token) return { currentId: null, lookup: 'no_token' };
-  const {
-    status,
-    body,
-    rateLimited: limited,
-  } = await githubGet(`${API}/repos/${name}`, token);
-  if (limited) return { currentId: null, lookup: 'error:rate_limited' };
-  if (status === 404) return { currentId: null, lookup: 'not_found' };
-  if (status !== 200) return { currentId: null, lookup: `error:${status}` };
-  const repo = body as { id?: number; full_name?: string };
-  if (typeof repo.id !== 'number') {
-    return { currentId: null, lookup: 'error:no_id' };
-  }
-  return {
-    currentId: String(repo.id),
-    lookup: 'ok',
-    ...(repo.full_name && repo.full_name.toLowerCase() !== name.toLowerCase()
-      ? { canonicalName: repo.full_name }
-      : {}),
-  };
-}
 
 interface AuditEntry {
   action: 'repo.create' | 'repo.destroy';
@@ -323,6 +255,18 @@ async function main(): Promise<void> {
     console.log(
       `github-repo-identity — tenant ${tenantId}, database ${db.db}, ${args.apply ? 'APPLY' : 'dry run (no writes)'}`,
     );
+
+    if (args.mergeAliases) {
+      await runMergeAliases({
+        prisma,
+        secrets,
+        tenantId,
+        apply: args.apply,
+        allowPartial: args.allowPartial,
+        out: args.out,
+      });
+      return;
+    }
 
     // 1. Every repo name this tenant holds GitHub data under.
     const connections = await prisma.$queryRawUnsafe<
