@@ -301,6 +301,37 @@ Migration `20261015130000_add_commit_parent_count` adds `code_commit.parentCount
 
 Until the backfill finishes, un-backfilled commits count as ordinary commits, so figures move gradually toward the corrected value; nothing is ever over-excluded.
 
+### 6.7 GitHub repository identity backfill ([ADR-0015](../ADR/0015-github-repository-identity.md))
+
+Migration `20261127100000_github_repo_id_expand` adds nullable `repoId` columns (DATA-MODEL.md §5.1). New collection fills them; history is filled once by `backend/scripts/github-repo-identity.ts`, run from `backend/` with the tenant's secrets in the environment (`SECRETS_ENCRYPTION_KEY`, token env vars).
+
+**Deploy order on the host (A1):**
+
+1. Stop the backend.
+2. `npx prisma migrate deploy` (applies `20261127100000_github_repo_id_expand`; by hand, as in §3.1).
+3. Start the backend.
+4. `npm run github:repo-identity -- --tenant <t>` (dry run). Review the console summary and the report.
+5. `npm run github:repo-identity -- --tenant <t> --apply`.
+6. `npm run github:repo-identity -- --tenant <t> --merge-aliases` (dry run). Review.
+7. `npm run github:repo-identity -- --tenant <t> --merge-aliases --apply`.
+
+**Backfill (steps 4–5).** The default run is report-only and writes nothing to the database. It resolves each repo name (every connection and every name on a GitHub row) with `GET /repos/{name}` and reads each organisation's audit log for `repo.create` / `repo.destroy`, which together give the name's generation timeline. A single-generation name gives every row its id. For a name with several generations each PR, commit and branch link is placed by its own raw events' collection time, reviews follow their PR, and ref tips and push ranges (no raw events) are placed by their own timestamp. Rows whose raw events span more than one generation were overwritten by the later repo: they get the latest generation and are listed under `collisions`. A name that GitHub 404s, whose audit log was read and has no entry, gets `legacy:{repoFullName}` and is listed under `legacy`. `--apply` fills only rows whose `repoId IS NULL`, one transaction per name; raw-event payloads are never edited.
+
+- `--apply` **refuses** (exit 1, nothing written) when evidence is incomplete: an organisation's audit log could not be read (no `auditLogTokenRef`, empty token, HTTP error, rate limit) or a name's `GET /repos` failed with anything but a 404 (no token, 403, rate limit, 5xx). A filled row is never revisited, so incomplete evidence is never guessed.
+- `--allow-partial` (only with `--apply`) overrides the refusal: blocked names are skipped, left NULL and listed under `blocked`; everything else is filled. Re-run after fixing the cause to pick the skipped names up.
+- Report: `./github-repo-identity-report.json` in the working directory, or `--out <path>`. It holds the orgs read, `blocked`, per-table totals, per-repo generations and decisions, `collisions` and `legacy`. The path is also recorded in the audit row.
+- Audit: every `--apply` writes one `collectors.github_repo_identity.backfill` row (outcome, rows updated per table, names completed and skipped, collision and legacy counts), including a failed run, since transactions commit per name.
+
+**Alias merge (steps 6–7).** A renamed repo (`prr` → `pas`) holds the same PRs and commits under both names. `--merge-aliases` finds every repo id held under more than one `repoFullName`, takes GitHub's current `full_name` as canonical (the lookup must return that same id), and, per table, deletes alias rows that duplicate a canonical row (copying fields the canonical row lacks) and relabels the rest onto the canonical name. Push ranges are relabelled, never deleted. Only domain projections are touched: raw events and connections are not. The mode runs after the backfill, so the repo-id unique keys can be created in A2.
+
+- A repo id is **blocked** (listed, not written) when no alias resolves to a canonical name, or when a relabel would collide with canonical-name rows of a different or NULL `repoId`. `--apply` refuses while any is blocked unless `--allow-partial` is passed to merge the rest.
+- Alias connections keep polling, so rows can reappear under the alias name after the merge. The apply re-checks counts and reports `leftoverAliasRows`; re-run to pick them up. Retiring alias connections is a separate follow-up (Plan B).
+- Audit: every `--apply` writes one `collectors.github_repo_identity.merge_aliases` row (counts per table, `leftoverAliasRows`, repo ids completed and skipped).
+
+**Before A2:** `SELECT count(*) FROM <table> WHERE "repoId" IS NULL` must be 0 for `code_pull_request`, `code_pr_review`, `code_commit`, `code_commit_branch`, `collectors_github_ref_tip` and `collectors_github_push_range`.
+
+**Ongoing:** a connection whose repo was deleted and recreated restarts its walk and writes the audit action `collectors.github_repo.regenerated` (api/README.md §3).
+
 ## 7. Data, backup & retention
 
 - **PostgreSQL:** automated backups + PITR; the **raw-event store is the replay source of truth** — protect it (it lets you recompute graph/metrics after logic changes). Retention/archival policy configurable per tenant (compliance).

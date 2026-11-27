@@ -216,6 +216,24 @@ Three guards, all tested:
 | `file_change` | `id`, `tenant_id`, `commit_id`, `path`, `additions`, `deletions`, `change_type` | feeds hotspots/ownership |
 | `code_owner` | `repository_id`, `path_pattern`, `developer_id` | CODEOWNERS for ownership analytics |
 
+### 5.1 Repository identity (`repoId`, [ADR-0015](../ADR/0015-github-repository-identity.md))
+
+A repository's name is not its identity (repos are deleted and recreated under the same name, and renamed). The GitHub repository id, a decimal string, is. Migration `20261127100000_github_repo_id_expand` adds `repoId TEXT` to:
+
+| Table | Index added |
+|---|---|
+| `connections_connection` | `(tenantId, repoId)` |
+| `code_pull_request` | `(tenantId, repoId, externalNumber)` |
+| `code_pr_review` | `(tenantId, repoId, externalNumber)` |
+| `code_commit` | `(tenantId, repoId, sha)` |
+| `code_commit_branch` | `(tenantId, repoId, branch, sha)` |
+| `collectors_github_ref_tip` | `(tenantId, repoId, ref)` |
+| `collectors_github_push_range` | `(tenantId, repoId)` |
+
+- **Nullable in A1.** New rows get the id from the envelope; history is filled by the backfill ([deployment/README.md §6.7](../deployment/README.md)). A repo confirmed unresolvable carries `legacy:{repoFullName}`.
+- **Unique keys are unchanged in A1** and still name `repoFullName`. A2 makes `repoId` NOT NULL and moves the unique keys onto it, after which `repoFullName` is a display label only.
+- A changed id on a connection means the repository was deleted and recreated: the connection's cursors are cleared and the walk restarts (`collectors.github_repo.regenerated`, audit-logged).
+
 ---
 
 ## 6. CI/CD context (BC-6)
