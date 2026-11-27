@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, PullRequest } from '@prisma/client';
 import { CodePullRequestPayload } from '../common/events/contracts';
 import { CODE_PR_EVENT_TYPES } from '../common/events/event-types';
 import { DomainEvent } from '../common/events/domain-event';
@@ -261,28 +261,45 @@ export class CorrelationService implements OnModuleInit {
       // `{repoFullName}#{n}` to `{repoId}#{n}` by the A2 backfill. Until that
       // has run for a row, a repo id containing '/' is a legacy NAME ref
       // (a real repo id is numeric, and `legacy:{name}` ids are real PR keys),
-      // so it is looked up by name — newest PR wins, since the same name can
-      // belong to a deleted and a recreated repo.
+      // so it is looked up by name. The same name can belong to a deleted and
+      // a recreated repo, so two matches are ambiguous: surfaced, never guessed.
       const isNameRef =
         ref.repoId.includes('/') && !ref.repoId.startsWith('legacy:');
-      const pr = isNameRef
-        ? await this.prisma.pullRequest.findFirst({
-            where: {
+      let pr: PullRequest | null;
+      if (isNameRef) {
+        const found = await this.prisma.pullRequest.findMany({
+          where: {
+            tenantId,
+            repoFullName: ref.repoId,
+            externalNumber: ref.externalNumber,
+          },
+          take: 2,
+        });
+        if (found.length > 1) {
+          this.logger.warn(
+            `[tenant ${tenantId}] orphan ${orphan.nodeRef} is ambiguous: PR #${ref.externalNumber} exists under more than one repository id for ${ref.repoId}; left unresolved`,
+          );
+          if (orphan.reason !== 'ambiguous_repo') {
+            await this.prisma.orphan.update({
+              where: { id: orphan.id },
+              data: { reason: 'ambiguous_repo' },
+            });
+          }
+          stillOrphaned++;
+          continue;
+        }
+        pr = found[0] ?? null;
+      } else {
+        pr = await this.prisma.pullRequest.findUnique({
+          where: {
+            tenantId_repoId_externalNumber: {
               tenantId,
-              repoFullName: ref.repoId,
+              repoId: ref.repoId,
               externalNumber: ref.externalNumber,
             },
-            orderBy: { openedAt: 'desc' },
-          })
-        : await this.prisma.pullRequest.findUnique({
-            where: {
-              tenantId_repoId_externalNumber: {
-                tenantId,
-                repoId: ref.repoId,
-                externalNumber: ref.externalNumber,
-              },
-            },
-          });
+          },
+        });
+      }
       if (!pr) {
         stillOrphaned++;
         continue;

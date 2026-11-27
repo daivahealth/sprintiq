@@ -558,6 +558,37 @@ describe('GithubAuditSyncService.runTenant (discovery)', () => {
     ).toBe('main');
   });
 
+  it('reseeds a repo whose stored tips belong to a deleted-and-recreated predecessor (no mixed generations)', async () => {
+    const { svc, prisma, audit, client } = setup();
+    seedTenant(prisma, 't1', ['acme/ehr']);
+    seeded(prisma, 't1', { 'acme/ehr': { master: 'old1', dev: 'old2' } });
+    prisma.githubRefTip.rows.forEach((t) => (t.repoId = '1'));
+    prisma.connection.rows.find((c) => c.name === 'acme/ehr')!.repoId = '2';
+    audit.listGitPushes.mockResolvedValue({
+      status: 'complete',
+      pages: 1,
+      nextTraversals: 0,
+      events: [push('e1', 'acme/ehr')],
+    });
+    client.listHeadRefs.mockResolvedValue({
+      tips: new Map([['master', 'new1']]),
+    });
+    client.getDefaultBranch.mockResolvedValue({ id: '2', name: 'master' });
+
+    const r = await svc.runTenant('t1', SHADOW, NOW);
+
+    expect(r.counters.reposSeeded).toBe(1);
+    // Nothing is diffed against the old repo's shas, and no row of the old
+    // generation survives beside the new one.
+    expect(prisma.githubPushRange.rows).toHaveLength(0);
+    const tips = prisma.githubRefTip.rows.filter(
+      (t) => t.tenantId === 't1' && t.repoFullName === 'acme/ehr',
+    );
+    expect(tips.map((t) => t.repoId)).toEqual(['2', '2']);
+    expect(tips.map((t) => t.ref).sort()).toEqual(['HEAD', 'master']);
+    expect(tips.find((t) => t.ref === 'master')!.sha).toBe('new1');
+  });
+
   it('in ingest mode, reads every non-default branch of a never-seen touched repo (branch history on registration)', async () => {
     const { svc, prisma, audit, client } = setup();
     seedTenant(prisma, 't1', ['acme/ehr', 'acme/new']);

@@ -203,10 +203,14 @@ export class GithubCollector extends BaseSourceCollector {
     const number = String(body.number ?? pr.number);
     const { eventType, state } = mapAction(body.action, Boolean(pr.merged));
     const repoId = webhookRepoId(body, connection);
+    if (!repoId) {
+      this.warnNoRepoId(connection, 'pull_request', repoFullName);
+      return [];
+    }
 
     const payload: CodePullRequestPayload = {
       repoFullName,
-      ...(repoId ? { repoId } : {}),
+      repoId,
       externalNumber: number,
       title: pr.title ?? '',
       branch: pr.head?.ref ?? '',
@@ -237,6 +241,23 @@ export class GithubCollector extends BaseSourceCollector {
   }
 
   /**
+   * A delivery whose repository id cannot be resolved (no `repository.id` in
+   * the body and the connection has none yet) is dropped, not stored: the
+   * projector rejects a code event without an id, and a raw event that can
+   * never be projected would still be marked normalized (ADR-0015). The poller
+   * collects the same data once the id is resolved.
+   */
+  private warnNoRepoId(
+    connection: Connection,
+    eventType: string,
+    repoFullName: string,
+  ): void {
+    this.logger.warn(
+      `[tenant ${connection.tenantId}] dropped ${eventType} webhook for ${repoFullName} (connection ${connection.id}): no repository id yet`,
+    );
+  }
+
+  /**
    * `push` webhook → one `code.commit.pushed` envelope per commit. GitHub push
    * payloads carry file lists but NOT per-commit LOC — additions/deletions stay
    * 0 until a per-commit detail call enriches them. Deterministic idempotency:
@@ -255,6 +276,10 @@ export class GithubCollector extends BaseSourceCollector {
       return [];
     }
     const repoId = webhookRepoId(body, connection);
+    if (!repoId) {
+      this.warnNoRepoId(connection, 'push', repoFullName);
+      return [];
+    }
     return commits
       .filter((c) => typeof c.id === 'string')
       .map((c) => {
@@ -268,6 +293,7 @@ export class GithubCollector extends BaseSourceCollector {
           typeof c.timestamp === 'string' ? c.timestamp : this.nowIso();
         const payload: CodeCommitPayload = {
           repoFullName,
+          repoId,
           sha: c.id as string,
           message: typeof c.message === 'string' ? c.message : '',
           authorLogin:

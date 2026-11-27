@@ -2109,7 +2109,15 @@ export class GithubAuditSyncService {
       where: { tenantId: ctx.tenantId, repoFullName: repo },
     });
     const marker = stored.find((t) => t.ref === DEFAULT_BRANCH_MARKER);
-    if (!marker) {
+    // ADR-0015: tips stored under another repo id belong to a deleted-and-
+    // recreated predecessor. Diffing against them would plan ranges from the
+    // old repo's shas, and upserting under the new id would leave both
+    // generations side by side — so such a repo is treated as unseen and
+    // reseeded (seedRepo deletes the name's tips and writes the new ones).
+    const staleGeneration =
+      !!connection.repoId &&
+      stored.some((t) => t.repoId && t.repoId !== connection.repoId);
+    if (!marker || staleGeneration) {
       // Never seen (org-synced, registered by hand, or cleared for a history
       // re-read): seed, and in ingest mode read each branch's own history —
       // which also covers the push that revealed it.

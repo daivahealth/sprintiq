@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Connection } from '@prisma/client';
 import { EventTypes } from '../../../common/events/event-types';
 import { SecretsService } from '../../../common/secrets/secrets.service';
@@ -1335,7 +1336,7 @@ describe('GithubCollector.normalizeWebhook (push)', () => {
 
   it('sets committedAt equal to authoredAt — push payloads carry one timestamp per commit, not separate author/committer dates', async () => {
     const body = JSON.stringify({
-      repository: { full_name: 'acme/payments' },
+      repository: { full_name: 'acme/payments', id: 99 },
       commits: [
         {
           id: 'abc123',
@@ -1361,6 +1362,39 @@ describe('GithubCollector.normalizeWebhook (push)', () => {
       committedAt: '2026-06-01T00:00:00.000Z',
       filesChanged: 2,
     });
+  });
+
+  it('emits no envelope, and warns, when no repository id resolves (never a raw event that cannot be projected)', async () => {
+    const warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    const noId = baseConnection({ repoId: null });
+    const push = JSON.stringify({
+      repository: { full_name: 'acme/payments' },
+      commits: [{ id: 'abc', message: 'm', timestamp: '2026-06-01T00:00:00Z' }],
+    });
+    const pr = JSON.stringify({
+      action: 'opened',
+      number: 7,
+      repository: { full_name: 'acme/payments' },
+      pull_request: { number: 7, title: 't', head: { ref: 'b' }, base: {} },
+    });
+
+    expect(
+      await collector.normalizeWebhook(noId, Buffer.from(push), {
+        'x-github-event': 'push',
+      }),
+    ).toEqual([]);
+    expect(
+      await collector.normalizeWebhook(noId, Buffer.from(pr), {
+        'x-github-event': 'pull_request',
+      }),
+    ).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn.mock.calls[0][0]).toEqual(
+      expect.stringContaining('acme/payments'),
+    );
+    warn.mockRestore();
   });
 });
 

@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { EventBus } from '../common/events/event-bus';
 import { PrismaService } from '../database/prisma.service';
 import { PlanningService } from '../modules/planning/planning.service';
@@ -31,7 +32,7 @@ function pr(overrides: Record<string, unknown> = {}) {
 describe('CorrelationService.reconcileOrphans', () => {
   let prisma: {
     orphan: { findMany: jest.Mock; update: jest.Mock };
-    pullRequest: { findUnique: jest.Mock; findFirst: jest.Mock };
+    pullRequest: { findUnique: jest.Mock; findMany: jest.Mock };
     correlationLink: {
       findFirst: jest.Mock;
       create: jest.Mock;
@@ -49,7 +50,7 @@ describe('CorrelationService.reconcileOrphans', () => {
       },
       pullRequest: {
         findUnique: jest.fn(),
-        findFirst: jest.fn(),
+        findMany: jest.fn(),
       },
       correlationLink: {
         findFirst: jest.fn().mockResolvedValue(null),
@@ -72,7 +73,7 @@ describe('CorrelationService.reconcileOrphans', () => {
 
   it('links and resolves an orphan whose story now exists (Jira data arrived after PR ingestion)', async () => {
     prisma.orphan.findMany.mockResolvedValue([orphan()]);
-    prisma.pullRequest.findFirst.mockResolvedValue(pr());
+    prisma.pullRequest.findMany.mockResolvedValue([pr()]);
     planning.findByKey.mockResolvedValue({ id: 'story_1' } as never);
 
     const result = await service.reconcileOrphans('tenant-a');
@@ -112,28 +113,54 @@ describe('CorrelationService.reconcileOrphans', () => {
         },
       },
     });
-    expect(prisma.pullRequest.findFirst).not.toHaveBeenCalled();
+    expect(prisma.pullRequest.findMany).not.toHaveBeenCalled();
   });
 
-  it('looks a legacy name ref up by name, tenant-scoped, newest PR first (transitional)', async () => {
+  it('looks a legacy name ref up by name, tenant-scoped, reading at most two rows (transitional)', async () => {
     prisma.orphan.findMany.mockResolvedValue([orphan()]);
-    prisma.pullRequest.findFirst.mockResolvedValue(null);
+    prisma.pullRequest.findMany.mockResolvedValue([]);
 
     await service.reconcileOrphans('tenant-a');
 
-    expect(prisma.pullRequest.findFirst).toHaveBeenCalledWith({
+    expect(prisma.pullRequest.findMany).toHaveBeenCalledWith({
       where: {
         tenantId: 'tenant-a',
         repoFullName: 'athmahealth/api',
         externalNumber: '42',
       },
-      orderBy: { openedAt: 'desc' },
+      take: 2,
     });
+  });
+
+  it('a legacy name ref matching PRs of two repo ids is ambiguous: left unresolved, flagged, never guessed', async () => {
+    prisma.orphan.findMany.mockResolvedValue([orphan()]);
+    prisma.pullRequest.findMany.mockResolvedValue([
+      pr({ id: 'pr_old', repoId: '1' }),
+      pr({ id: 'pr_new', repoId: '2' }),
+    ]);
+    planning.findByKey.mockResolvedValue({ id: 'story_1' } as never);
+    const warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+
+    const result = await service.reconcileOrphans('tenant-a');
+
+    expect(result).toEqual({ candidates: 1, resolved: 0, stillOrphaned: 1 });
+    expect(prisma.correlationLink.create).not.toHaveBeenCalled();
+    expect(planning.findByKey).not.toHaveBeenCalled();
+    expect(prisma.orphan.update).toHaveBeenCalledWith({
+      where: { id: 'orphan_1' },
+      data: { reason: 'ambiguous_repo' },
+    });
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('athmahealth/api#42 is ambiguous'),
+    );
+    warn.mockRestore();
   });
 
   it('leaves an orphan unresolved when its story still does not exist', async () => {
     prisma.orphan.findMany.mockResolvedValue([orphan()]);
-    prisma.pullRequest.findFirst.mockResolvedValue(pr());
+    prisma.pullRequest.findMany.mockResolvedValue([pr()]);
     planning.findByKey.mockResolvedValue(null);
 
     const result = await service.reconcileOrphans('tenant-a');
@@ -145,9 +172,9 @@ describe('CorrelationService.reconcileOrphans', () => {
 
   it('leaves an orphan unresolved when the PR has no Jira key at all', async () => {
     prisma.orphan.findMany.mockResolvedValue([orphan()]);
-    prisma.pullRequest.findFirst.mockResolvedValue(
+    prisma.pullRequest.findMany.mockResolvedValue([
       pr({ title: 'fix bug', branch: 'main' }),
-    );
+    ]);
 
     const result = await service.reconcileOrphans('tenant-a');
 
@@ -157,7 +184,7 @@ describe('CorrelationService.reconcileOrphans', () => {
 
   it('counts as still-orphaned (not a crash) when the underlying PR row is gone', async () => {
     prisma.orphan.findMany.mockResolvedValue([orphan()]);
-    prisma.pullRequest.findFirst.mockResolvedValue(null);
+    prisma.pullRequest.findMany.mockResolvedValue([]);
 
     const result = await service.reconcileOrphans('tenant-a');
 
