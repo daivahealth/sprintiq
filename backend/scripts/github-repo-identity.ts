@@ -5,7 +5,6 @@ import { resolve as resolvePath } from 'path';
 import { PrismaClient } from '@prisma/client';
 import type { ConfigService } from '@nestjs/config';
 import { newId } from '../src/common/id';
-import { isLegacyRepoId } from '../src/common/github-repo-ref';
 import { SecretsService } from '../src/common/secrets/secrets.service';
 import type { PrismaService } from '../src/database/prisma.service';
 import {
@@ -18,6 +17,11 @@ import {
   buildTimeline,
   generationAt,
 } from '../src/collectors/sources/github/repo-timeline';
+import {
+  RepoPath,
+  decideRepoPath,
+  isGithubRateLimited,
+} from '../src/collectors/sources/github/repo-identity-decision';
 
 /**
  * Back-fills the GitHub repository id (`repoId`) onto historical GitHub rows
@@ -28,6 +32,13 @@ import {
  *   npm run github:repo-identity -- --tenant tenant_seed            # report only
  *   npm run github:repo-identity -- --tenant tenant_seed --apply    # write
  *   ... --out ./github-repo-identity-report.json                     # report path
+ *   ... --apply --allow-partial    # apply, skipping names whose evidence is incomplete
+ *
+ * Incomplete evidence blocks `--apply` (exit 1, nothing written): an org
+ * whose audit log could not be read, or a name whose `GET /repos` failed with
+ * anything but a 404 (no token, 403, a rate limit, a 5xx). With
+ * `--allow-partial` those names are skipped — left NULL and listed — never
+ * guessed, because a filled row is never revisited by a re-run.
  *
  * How a generation is decided:
  *  - `GET /repos/{name}` gives the live id (404 → none), and each org's audit
@@ -76,16 +87,19 @@ type AnyTable = (typeof ALL_TABLES)[number];
 interface Args {
   tenantId: string;
   apply: boolean;
+  allowPartial: boolean;
   out: string;
 }
 
 function parseArgs(argv: string[]): Args {
   let tenantId = '';
   let apply = false;
+  let allowPartial = false;
   let out = './github-repo-identity-report.json';
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--apply') apply = true;
+    else if (a === '--allow-partial') allowPartial = true;
     else if (a === '--tenant') tenantId = argv[++i] ?? '';
     else if (a.startsWith('--tenant=')) tenantId = a.slice('--tenant='.length);
     else if (a === '--out') out = argv[++i] ?? out;
@@ -93,17 +107,30 @@ function parseArgs(argv: string[]): Args {
     else throw new Error(`Unknown argument: ${a}`);
   }
   if (!tenantId) throw new Error('--tenant <tenantId> is required');
-  return { tenantId, apply, out };
+  if (allowPartial && !apply)
+    throw new Error('--allow-partial only applies with --apply');
+  return { tenantId, apply, allowPartial, out };
 }
 
 // ---------------------------------------------------------------------------
 // GitHub reads
 // ---------------------------------------------------------------------------
 
+/** Set once GitHub rate-limits this run; every later read is then an error, not a request. */
+let rateLimited = false;
+
 async function githubGet(
   url: string,
   token: string,
-): Promise<{ status: number; body: unknown; next: string | null }> {
+): Promise<{
+  status: number;
+  body: unknown;
+  next: string | null;
+  rateLimited: boolean;
+}> {
+  if (rateLimited) {
+    return { status: 0, body: null, next: null, rateLimited: true };
+  }
   const res = await fetch(url, {
     headers: {
       Authorization: `Bearer ${token}`,
@@ -125,7 +152,13 @@ async function githubGet(
   const link = res.headers.get('link') ?? '';
   const next = /<([^>]+)>;\s*rel="next"/.exec(link)?.[1] ?? null;
   const body = res.status === 204 ? null : await res.json().catch(() => null);
-  return { status: res.status, body, next };
+  // A primary/secondary rate limit (403/429) is an error that blocks --apply,
+  // never a "not found" or a missing permission.
+  if (isGithubRateLimited(res.status, res.headers, body)) {
+    rateLimited = true;
+    return { status: res.status, body, next: null, rateLimited: true };
+  }
+  return { status: res.status, body, next, rateLimited: false };
 }
 
 interface CurrentLookup {
@@ -141,7 +174,12 @@ async function lookupCurrent(
   token: string,
 ): Promise<CurrentLookup> {
   if (!token) return { currentId: null, lookup: 'no_token' };
-  const { status, body } = await githubGet(`${API}/repos/${name}`, token);
+  const {
+    status,
+    body,
+    rateLimited: limited,
+  } = await githubGet(`${API}/repos/${name}`, token);
+  if (limited) return { currentId: null, lookup: 'error:rate_limited' };
   if (status === 404) return { currentId: null, lookup: 'not_found' };
   if (status !== 200) return { currentId: null, lookup: `error:${status}` };
   const repo = body as { id?: number; full_name?: string };
@@ -177,6 +215,7 @@ async function readOrgLifecycle(
       url,
       token,
     );
+    if (res.rateLimited) throw new Error('audit log rate limited');
     if (res.status !== 200) {
       throw new Error(`audit log HTTP ${res.status}`);
     }
@@ -222,8 +261,10 @@ interface RepoPlan {
   repoFullName: string;
   current: CurrentLookup;
   timeline: RepoTimeline;
+  /** single | multi | legacy | blocked (incomplete evidence: never written). */
+  decision: RepoPath;
   multiGeneration: boolean;
-  /** Single-generation names: the one id every row gets. */
+  /** Single-generation and legacy names: the one id every row gets. */
   singleId: string | null;
   tables: Partial<Record<AnyTable, TablePlan>>;
 }
@@ -367,6 +408,9 @@ async function main(): Promise<void> {
       }
     }
     const unreachableOrgs = orgReport.filter((o) => !o.auditRead);
+    const auditReadOrgs = new Set(
+      orgReport.filter((o) => o.auditRead).map((o) => o.org.toLowerCase()),
+    );
 
     // 4. Current id per name, and the timeline.
     const tokenCache = new Map<string, string>();
@@ -388,13 +432,22 @@ async function main(): Promise<void> {
         current.currentId,
         lifecycle.get(lk) ?? [],
       );
-      const multiGeneration = timeline.generations.length > 1;
+      const decision = decideRepoPath({
+        timeline,
+        lookup: current.lookup,
+        auditRead: auditReadOrgs.has(org),
+      });
+      const multiGeneration = decision.path === 'multi';
       plans.push({
         repoFullName: name,
         current,
         timeline,
+        decision,
         multiGeneration,
-        singleId: multiGeneration ? null : generationAt(timeline, new Date()),
+        singleId:
+          decision.path === 'single' || decision.path === 'legacy'
+            ? generationAt(timeline, new Date())
+            : null,
         tables: {},
       });
     }
@@ -424,7 +477,19 @@ async function main(): Promise<void> {
     for (const r of connNull)
       nullCounts.set(`connections_connection|${r.repoFullName}`, r.n);
 
-    for (const plan of plans.filter((p) => !p.multiGeneration)) {
+    // Blocked names are never planned: their rows stay NULL and are listed.
+    const blocked = plans
+      .filter((p) => p.decision.path === 'blocked')
+      .map((p) => ({
+        repoFullName: p.repoFullName,
+        reason: (p.decision as { reason: string }).reason,
+        nullRows: ALL_TABLES.reduce(
+          (s, table) => s + (nullCounts.get(`${table}|${p.repoFullName}`) ?? 0),
+          0,
+        ),
+      }));
+
+    for (const plan of plans.filter((p) => p.singleId !== null)) {
       for (const table of ALL_TABLES) {
         const n = nullCounts.get(`${table}|${plan.repoFullName}`) ?? 0;
         if (n === 0) continue;
@@ -653,7 +718,7 @@ async function main(): Promise<void> {
       for (const [table, tp] of Object.entries(p.tables))
         totals[table] += tp!.rowsToFill;
     const legacy = plans
-      .filter((p) => p.singleId !== null && isLegacyRepoId(p.singleId))
+      .filter((p) => p.decision.path === 'legacy')
       .map((p) => ({
         repoFullName: p.repoFullName,
         lookup: p.current.lookup,
@@ -665,8 +730,11 @@ async function main(): Promise<void> {
       database: db.db,
       generatedAt: new Date().toISOString(),
       mode: args.apply ? 'apply' : 'dry-run',
+      allowPartial: args.allowPartial,
       orgs: orgReport,
       unreachableOrgs,
+      /** Names with incomplete evidence: never written, left NULL. */
+      blocked,
       totals,
       repos: plans.map((p) => ({
         repoFullName: p.repoFullName,
@@ -680,6 +748,10 @@ async function main(): Promise<void> {
           from: iso(g.from),
           until: iso(g.until),
         })),
+        decision: p.decision.path,
+        ...(p.decision.path === 'blocked'
+          ? { blockedReason: p.decision.reason }
+          : {}),
         multiGeneration: p.multiGeneration,
         ...(p.singleId ? { assignedRepoId: p.singleId } : {}),
         rowsToFill: Object.fromEntries(
@@ -711,7 +783,7 @@ async function main(): Promise<void> {
     for (const [table, n] of Object.entries(totals))
       console.log(`    ${table.padEnd(30)} ${n}`);
     console.log(
-      `\n  ${plans.length - multi.length} single-generation names, ${multi.length} multi-generation:`,
+      `\n  ${plans.filter((p) => p.decision.path === 'single').length} single-generation names, ${legacy.length} legacy, ${blocked.length} blocked, ${multi.length} multi-generation:`,
     );
     for (const p of multi) {
       console.log(`    ${p.repoFullName}`);
@@ -753,6 +825,10 @@ async function main(): Promise<void> {
       `  Legacy (unresolvable) names: ${legacy.length}${legacy.length ? ` — ${legacy.map((l) => `${l.repoFullName} [${l.lookup}, ${l.rows} rows]`).join(', ')}` : ''}`,
     );
 
+    console.log(
+      `  Blocked (incomplete evidence, left NULL): ${blocked.length}${blocked.length ? ` — ${blocked.map((b) => `${b.repoFullName} [${b.reason}, ${b.nullRows} rows]`).join(', ')}` : ''}`,
+    );
+
     const outPath = resolvePath(process.cwd(), args.out);
     writeFileSync(outPath, JSON.stringify(report, null, 2));
     console.log(`\n  Report written to ${outPath}`);
@@ -762,70 +838,98 @@ async function main(): Promise<void> {
       return;
     }
 
-    // 7. Apply: one transaction per name, only NULL rows.
+    // A filled row is never revisited, so incomplete evidence refuses the
+    // apply unless the operator explicitly accepts skipping those names.
+    const incomplete = unreachableOrgs.length > 0 || blocked.length > 0;
+    if (incomplete && !args.allowPartial) {
+      console.error(
+        `\n  REFUSING --apply: ${unreachableOrgs.length} org(s) with an unread audit log, ${blocked.length} blocked name(s). Nothing written. Fix the cause and re-run, or pass --allow-partial to fill everything else and leave those names NULL.`,
+      );
+      process.exitCode = 1;
+      return;
+    }
+
+    // 7. Apply: one transaction per name, only NULL rows. Blocked names have
+    //    no table plans, so they are skipped.
     const updated: Record<string, number> = {};
     for (const table of ALL_TABLES) updated[table] = 0;
-    for (const plan of plans) {
-      const entries = Object.entries(plan.tables) as [AnyTable, TablePlan][];
-      if (entries.length === 0) continue;
-      await prisma.$transaction(
-        async (tx) => {
-          for (const [table, tp] of entries) {
-            const githubOnly =
-              table === 'connections_connection'
-                ? `AND "sourceSystem" = 'github'`
-                : '';
-            if (!plan.multiGeneration) {
-              const nameColumn =
+    const namesCompleted: string[] = [];
+    let applyError: Error | null = null;
+    try {
+      for (const plan of plans) {
+        const entries = Object.entries(plan.tables) as [AnyTable, TablePlan][];
+        if (entries.length === 0) continue;
+        await prisma.$transaction(
+          async (tx) => {
+            for (const [table, tp] of entries) {
+              const githubOnly =
                 table === 'connections_connection'
-                  ? `COALESCE(config->>'repoFullName', name)`
-                  : `"repoFullName"`;
-              updated[table] += await tx.$executeRawUnsafe(
-                `UPDATE ${table} SET "repoId" = $1
-                  WHERE "tenantId" = $2 AND ${nameColumn} = $3
-                    AND "repoId" IS NULL ${githubOnly}`,
-                plan.singleId,
-                tenantId,
-                plan.repoFullName,
-              );
-            } else {
-              for (const [repoId, ids] of tp.assignments) {
+                  ? `AND "sourceSystem" = 'github'`
+                  : '';
+              if (!plan.multiGeneration) {
+                const nameColumn =
+                  table === 'connections_connection'
+                    ? `COALESCE(config->>'repoFullName', name)`
+                    : `"repoFullName"`;
                 updated[table] += await tx.$executeRawUnsafe(
                   `UPDATE ${table} SET "repoId" = $1
+                  WHERE "tenantId" = $2 AND ${nameColumn} = $3
+                    AND "repoId" IS NULL ${githubOnly}`,
+                  plan.singleId,
+                  tenantId,
+                  plan.repoFullName,
+                );
+              } else {
+                for (const [repoId, ids] of tp.assignments) {
+                  updated[table] += await tx.$executeRawUnsafe(
+                    `UPDATE ${table} SET "repoId" = $1
                     WHERE "tenantId" = $2 AND id = ANY($3::text[])
                       AND "repoId" IS NULL ${githubOnly}`,
-                  repoId,
-                  tenantId,
-                  ids,
-                );
+                    repoId,
+                    tenantId,
+                    ids,
+                  );
+                }
               }
             }
-          }
+          },
+          { timeout: 300_000, maxWait: 30_000 },
+        );
+        namesCompleted.push(plan.repoFullName);
+      }
+    } catch (err) {
+      applyError = err as Error;
+      throw err;
+    } finally {
+      // Transactions commit per name, so a failed run has still written:
+      // the one audit row records whatever was applied, and the error.
+      await prisma.auditLog.create({
+        data: {
+          id: newId(),
+          tenantId,
+          actorType: 'system',
+          actorId: ACTOR_ID,
+          action: AUDIT_ACTION,
+          targetType: 'tenant',
+          targetId: tenantId,
+          metadata: {
+            outcome: applyError ? 'failed' : 'completed',
+            ...(applyError ? { error: applyError.message } : {}),
+            updated,
+            planned: totals,
+            repoNames: plans.length,
+            namesCompleted,
+            multiGenerationNames: multi.map((p) => p.repoFullName),
+            collisions: collisions.length,
+            legacyNames: legacy.map((l) => l.repoFullName),
+            allowPartial: args.allowPartial,
+            skippedNames: blocked.map((b) => b.repoFullName),
+            unreachableOrgs: unreachableOrgs.map((o) => o.org),
+            report: outPath,
+          },
         },
-        { timeout: 300_000, maxWait: 30_000 },
-      );
+      });
     }
-    await prisma.auditLog.create({
-      data: {
-        id: newId(),
-        tenantId,
-        actorType: 'system',
-        actorId: ACTOR_ID,
-        action: AUDIT_ACTION,
-        targetType: 'tenant',
-        targetId: tenantId,
-        metadata: {
-          updated,
-          planned: totals,
-          repoNames: plans.length,
-          multiGenerationNames: multi.map((p) => p.repoFullName),
-          collisions: collisions.length,
-          legacyNames: legacy.map((l) => l.repoFullName),
-          unreachableOrgs: unreachableOrgs.map((o) => o.org),
-          report: outPath,
-        },
-      },
-    });
     console.log('\n  Applied — rows updated:');
     for (const [table, n] of Object.entries(updated))
       console.log(`    ${table.padEnd(30)} ${n}`);
