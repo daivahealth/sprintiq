@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Connection, GithubPushRange } from '@prisma/client';
 import { AUDIT_SINK, AuditSink } from '../../../common/audit/audit-sink';
 import { forEachBounded } from '../../../common/concurrency';
+import { commitKey } from '../../../common/github-repo-ref';
 import { CodeCommitPayload } from '../../../common/events/contracts';
 import { EventTypes } from '../../../common/events/event-types';
 import { newId } from '../../../common/id';
@@ -32,7 +33,6 @@ import {
 import {
   buildCommitEnvelope,
   buildCommitBranchEnvelope,
-  commitIdempotencyKey,
 } from './github-commit-envelope';
 import {
   branchHistorySettings,
@@ -558,7 +558,7 @@ export class GithubAuditSyncService {
           buildCommitBranchEnvelope({
             connectionId: r.connectionId,
             repoFullName: r.repoFullName,
-            repoId: r.repoId ?? undefined,
+            repoId: r.repoId,
             branch: r.ref,
             sha: o.sha,
             // When the range completed: the best record of when the commit
@@ -2361,7 +2361,7 @@ export class GithubAuditSyncService {
       let stoppedForBudget = false;
       for (const c of compared.commits) {
         if (!c.authorLogin) ctx.counters.commitsWithoutLogin++;
-        const key = commitIdempotencyKey(range.repoFullName, c.sha);
+        const key = commitKey(range.repoId, c.sha);
         if (ctx.seenKeys.has(key)) {
           alreadyPresent++;
           outcomes.push({ sha: c.sha, outcome: 'alreadyPresent' });
@@ -2468,7 +2468,7 @@ export class GithubAuditSyncService {
             connectionId: connection.id,
             mode: 'poll',
             repoFullName: range.repoFullName,
-            repoId: range.repoId ?? connection.repoId ?? undefined,
+            repoId: range.repoId,
             payload,
             extraRefs: {
               ref: range.ref,
@@ -2528,7 +2528,7 @@ export class GithubAuditSyncService {
             buildCommitBranchEnvelope({
               connectionId: connection.id,
               repoFullName: range.repoFullName,
-              repoId: range.repoId ?? connection.repoId ?? undefined,
+              repoId: range.repoId,
               branch: range.ref,
               sha: c.sha,
               observedAt,

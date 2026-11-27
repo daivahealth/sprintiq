@@ -28,6 +28,7 @@ import {
   GithubPullReviews,
   GithubReviewComments,
 } from './github.client';
+import { prIdempotencyKey } from '../../../common/github-repo-ref';
 import { buildCommitEnvelope } from './github-commit-envelope';
 import {
   GITHUB_SOURCE_CLIENT,
@@ -329,8 +330,8 @@ export class GithubCollector extends BaseSourceCollector {
       repoFullName?: string;
       backfillSince?: string;
     };
-    const repoFullName = config.repoFullName;
-    if (!repoFullName) {
+    const configuredName = config.repoFullName;
+    if (!configuredName) {
       return { envelopes: [], skipped: 'not-configured' };
     }
 
@@ -362,7 +363,7 @@ export class GithubCollector extends BaseSourceCollector {
 
     // ADR-0015: the repository's GitHub id is its identity. Resolved every poll
     // so a repo deleted and recreated under the same name is noticed.
-    const identity = await this.client.getRepoIdentity(repoFullName, token);
+    const identity = await this.client.getRepoIdentity(configuredName, token);
     if (identity.failure === 'rate_limited') {
       if (identity.resumeAt) {
         await this.connections.setRateLimitState(connection.id, {
@@ -379,6 +380,10 @@ export class GithubCollector extends BaseSourceCollector {
       return { envelopes: [], failed: true };
     }
     const repoId = identity.id;
+    // GitHub's canonical name labels every envelope this pass mints, so the
+    // alias connections of a renamed repo (prr / pas) converge on one label
+    // as well as on one id-based key. The configured name stays for logs.
+    const repoFullName = identity.fullName ?? configuredName;
     if (connection.repoId !== repoId) {
       await this.connections.recordRepoGeneration(
         connection.id,
@@ -387,7 +392,7 @@ export class GithubCollector extends BaseSourceCollector {
       );
       if (connection.repoId) {
         this.logger.warn(
-          `[tenant ${connection.tenantId}] ${repoFullName}: repository id changed ${connection.repoId} → ${repoId} (deleted and recreated); walking the new repository from scratch`,
+          `[tenant ${connection.tenantId}] ${configuredName}: repository id changed ${connection.repoId} → ${repoId} (deleted and recreated); walking the new repository from scratch`,
         );
         await this.audit?.record({
           tenantId: connection.tenantId,
@@ -397,7 +402,7 @@ export class GithubCollector extends BaseSourceCollector {
           targetId: connection.id,
           metadata: {
             connectionId: connection.id,
-            repoFullName,
+            repoFullName: configuredName,
             previousRepoId: connection.repoId,
             repoId,
           },
@@ -1164,6 +1169,9 @@ export class GithubCollector extends BaseSourceCollector {
     payload: CodeCommitPayload,
     repoId: string | undefined = connection.repoId ?? undefined,
   ): CanonicalEnvelope {
+    if (!repoId) {
+      throw new Error(`commit envelope for ${repoFullName} has no repo id`);
+    }
     return buildCommitEnvelope({
       connectionId: connection.id,
       mode,
@@ -1185,11 +1193,14 @@ export class GithubCollector extends BaseSourceCollector {
     payload: CodePullRequestPayload,
     repoId: string | undefined = connection.repoId ?? undefined,
   ): CanonicalEnvelope {
+    if (!repoId) {
+      throw new Error(`PR envelope for ${repoFullName} has no repo id`);
+    }
     return {
       schemaVersion: '1.0',
       eventId: newId(),
       // Deterministic so webhook + poll converge.
-      idempotencyKey: `github:${repoFullName}:pr:${number}:${eventType}`,
+      idempotencyKey: prIdempotencyKey(repoId, number, eventType),
       sourceSystem: 'github',
       connectionId: connection.id,
       collectionMode: mode,
@@ -1200,12 +1211,10 @@ export class GithubCollector extends BaseSourceCollector {
         repo: repoFullName,
         pr_number: number,
         org: repoFullName.split('/')[0] ?? '',
-        ...(repoId ? { repo_id: repoId } : {}),
+        repo_id: repoId,
       },
       actor: { sourceLogin: actorLogin },
-      data: (repoId
-        ? { ...payload, repoId }
-        : payload) as unknown as Record<string, unknown>,
+      data: { ...payload, repoId } as unknown as Record<string, unknown>,
     };
   }
 }

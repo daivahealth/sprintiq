@@ -428,7 +428,7 @@ describe.each([
       .filter((e) => e.eventType === EventTypes.CODE_COMMIT_PUSHED)
       .map((e) => e.idempotencyKey);
     expect(new Set(keys).size).toBe(133);
-    expect(keys).toContain(`github:${REPO}:commit:c133`);
+    expect(keys).toContain(`github:1:commit:c133`);
   });
 
   it('re-polling an unchanged PR emits nothing new', async () => {

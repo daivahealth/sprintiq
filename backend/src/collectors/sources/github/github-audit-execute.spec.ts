@@ -1,6 +1,6 @@
 import { readGithubAuditConfig } from './github-audit.config';
 import { GithubAuditSyncService } from './github-audit-sync.service';
-import { commitBranchIdempotencyKey } from './github-commit-envelope';
+import { commitBranchKey } from '../../../common/github-repo-ref';
 import {
   fakeIngestion,
   fakePrisma,
@@ -70,6 +70,7 @@ function setup() {
   prisma.githubRefTip.rows.push({
     id: 'h',
     tenantId: 't1',
+    repoId: '7001',
     repoFullName: 'athmahealth/ehr',
     ref: 'HEAD',
     sha: 'master',
@@ -86,6 +87,7 @@ function addRange(
     id: `r${prisma.githubPushRange.rows.length + 1}`,
     tenantId: 't1',
     runId: 'old',
+    repoId: '7001',
     connectionId: 't1-conn-0',
     repoFullName: 'athmahealth/ehr',
     ref: 'ACT-92441-aot-induction',
@@ -182,7 +184,7 @@ describe('branch tracking (2026-10-19)', () => {
     const keys = ingestion.ingest.mock.calls
       .map((c) => c[1].idempotencyKey as string)
       .filter((k) => k.includes(':branch:'));
-    expect(keys).toEqual(['github:athmahealth/ehr:branch:feat-x:commit:mine']);
+    expect(keys).toEqual(['github:7001:branch:feat-x:commit:mine']);
     expect(r.counters.branchLinks).toBe(1);
     // Both commits are still collected — linking is narrower than collection.
     expect(prisma.githubPushRange.rows[0]).toMatchObject({ commitsFound: 2 });
@@ -217,7 +219,7 @@ describe('branch tracking (2026-10-19)', () => {
   it('links every commit of a moved range, including ones already present', async () => {
     const { prisma, client, svc, ingestion } = setup();
     addRange(prisma, { ref: 'ACT-1' });
-    prisma.rawKeys.add('t1|github:athmahealth/ehr:commit:old');
+    prisma.rawKeys.add('t1|github:7001:commit:old');
     client.compareAll.mockResolvedValue({
       commits: [commit('old', 'x'), commit('new', 'y')],
       pages: 1,
@@ -297,8 +299,8 @@ describe('executePending', () => {
       (c) => c[1].eventType === 'code.commit.pushed',
     );
     expect(commitCalls.map((c) => c[1].idempotencyKey)).toEqual([
-      'github:athmahealth/ehr:commit:0defa5a6e4',
-      'github:athmahealth/ehr:commit:50b124b05b',
+      'github:7001:commit:0defa5a6e4',
+      'github:7001:commit:50b124b05b',
     ]);
     expect(commitCalls[0][1].externalRefs).toMatchObject({
       ref: 'ACT-92441-aot-induction',
@@ -335,7 +337,7 @@ describe('executePending', () => {
 
   it('counts a commit the existing collector already ingested as alreadyPresent, with no detail call', async () => {
     const { prisma, client, svc } = setup();
-    prisma.rawKeys.add('t1|github:athmahealth/ehr:commit:aaa');
+    prisma.rawKeys.add('t1|github:7001:commit:aaa');
     addRange(prisma);
     client.compareAll.mockResolvedValue({
       commits: [commit('aaa', 'x')],
@@ -385,7 +387,7 @@ describe('executePending', () => {
 
   it('records per-commit outcomes (ingested / alreadyPresent) on a finished ingest range', async () => {
     const { prisma, client, svc } = setup();
-    prisma.rawKeys.add('t1|github:athmahealth/ehr:commit:old');
+    prisma.rawKeys.add('t1|github:7001:commit:old');
     addRange(prisma);
     client.compareAll.mockResolvedValue({
       commits: [commit('old', 'x'), commit('new', 'x')],
@@ -407,7 +409,7 @@ describe('executePending', () => {
 
   it('records the commits processed so far when a range fails on a missing detail', async () => {
     const { prisma, client, svc } = setup();
-    prisma.rawKeys.add('t1|github:athmahealth/ehr:commit:seen');
+    prisma.rawKeys.add('t1|github:7001:commit:seen');
     addRange(prisma);
     client.compareAll.mockResolvedValue({
       commits: [commit('seen', 'x'), commit('nodetail', 'x')],
@@ -965,11 +967,11 @@ describe('executePending', () => {
   });
 });
 
-describe('commitBranchIdempotencyKey', () => {
+describe('commitBranchKey', () => {
   it('keys a commit on a branch by repo, branch and sha', () => {
     expect(
-      commitBranchIdempotencyKey('athmahealth/ehr', 'ACT-1/fix', 'abc'),
-    ).toBe('github:athmahealth/ehr:branch:ACT-1/fix:commit:abc');
+      commitBranchKey('1446771523', 'ACT-1/fix', 'abc'),
+    ).toBe('github:1446771523:branch:ACT-1/fix:commit:abc');
   });
 });
 
@@ -1001,8 +1003,8 @@ describe('backfillBranchLinks', () => {
       .map((c) => c[1])
       .filter((e) => e.eventType === 'code.commit.branch_observed');
     expect(branchEnvelopes.map((e) => e.idempotencyKey)).toEqual([
-      'github:athmahealth/ehr:branch:feat-a:commit:s1',
-      'github:athmahealth/ehr:branch:feat-a:commit:s2',
+      'github:7001:branch:feat-a:commit:s1',
+      'github:7001:branch:feat-a:commit:s2',
     ]);
     expect(branchEnvelopes[0].data.observedAt).toBe(NOW.toISOString());
     expect(r).toMatchObject({

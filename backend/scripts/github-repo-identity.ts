@@ -8,26 +8,17 @@ import { newId } from '../src/common/id';
 import { SecretsService } from '../src/common/secrets/secrets.service';
 import type { PrismaService } from '../src/database/prisma.service';
 import {
-  loadGithubOrgs,
-  orgOfRepo,
-} from '../src/collectors/sources/github/github-orgs';
-import {
-  RepoLifecycleEvent,
   RepoTimeline,
-  buildTimeline,
   generationAt,
 } from '../src/collectors/sources/github/repo-timeline';
-import {
-  RepoPath,
-  decideRepoPath,
-} from '../src/collectors/sources/github/repo-identity-decision';
-import {
-  API,
-  CurrentLookup,
-  githubGet,
-  lookupCurrent,
-} from './github-repo-identity/github-api';
+import { RepoPath } from '../src/collectors/sources/github/repo-identity-decision';
+import { CurrentLookup } from './github-repo-identity/github-api';
 import { runMergeAliases } from './github-repo-identity/merge-aliases';
+import { runRekey } from './github-repo-identity/rekey';
+import {
+  loadConnections,
+  loadNameEvidence,
+} from './github-repo-identity/timelines';
 
 /**
  * Back-fills the GitHub repository id (`repoId`) onto historical GitHub rows
@@ -63,6 +54,9 @@ import { runMergeAliases } from './github-repo-identity/merge-aliases';
  * a renamed repo (prr → pas) holds the same PRs/commits under both names, so
  * alias rows are merged onto GitHub's current name before repo-id unique keys.
  *
+ * `--rekey` is a third mode (scripts/github-repo-identity/rekey.ts): it re-keys the
+ * stored name-based raw-event idempotency keys onto `github:{repoId}:…`.
+ *
  * Report-first: the default run writes nothing to the database. `--apply`
  * fills only rows whose `repoId` IS NULL, one transaction per repo name, and
  * records one `audit_log` row for the run. Raw-event payloads are never edited.
@@ -96,6 +90,7 @@ interface Args {
   apply: boolean;
   allowPartial: boolean;
   mergeAliases: boolean;
+  rekey: boolean;
   out: string;
 }
 
@@ -104,12 +99,14 @@ function parseArgs(argv: string[]): Args {
   let apply = false;
   let allowPartial = false;
   let mergeAliases = false;
+  let rekey = false;
   let out = './github-repo-identity-report.json';
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--apply') apply = true;
     else if (a === '--allow-partial') allowPartial = true;
     else if (a === '--merge-aliases') mergeAliases = true;
+    else if (a === '--rekey') rekey = true;
     else if (a === '--tenant') tenantId = argv[++i] ?? '';
     else if (a.startsWith('--tenant=')) tenantId = a.slice('--tenant='.length);
     else if (a === '--out') out = argv[++i] ?? out;
@@ -119,54 +116,9 @@ function parseArgs(argv: string[]): Args {
   if (!tenantId) throw new Error('--tenant <tenantId> is required');
   if (allowPartial && !apply)
     throw new Error('--allow-partial only applies with --apply');
-  return { tenantId, apply, allowPartial, mergeAliases, out };
-}
-
-// ---------------------------------------------------------------------------
-// GitHub reads
-// ---------------------------------------------------------------------------
-
-
-interface AuditEntry {
-  action: 'repo.create' | 'repo.destroy';
-  repo: string;
-  repoId: string;
-  at: Date;
-}
-
-async function readOrgLifecycle(
-  org: string,
-  token: string,
-): Promise<AuditEntry[]> {
-  const phrase = encodeURIComponent('action:repo.create action:repo.destroy');
-  let url: string | null =
-    `${API}/orgs/${encodeURIComponent(org)}/audit-log?phrase=${phrase}&per_page=100`;
-  const out: AuditEntry[] = [];
-  while (url) {
-    const res: Awaited<ReturnType<typeof githubGet>> = await githubGet(
-      url,
-      token,
-    );
-    if (res.rateLimited) throw new Error('audit log rate limited');
-    if (res.status !== 200) {
-      throw new Error(`audit log HTTP ${res.status}`);
-    }
-    for (const e of (res.body as Array<Record<string, unknown>>) ?? []) {
-      const action = e.action;
-      if (action !== 'repo.create' && action !== 'repo.destroy') continue;
-      if (typeof e.repo !== 'string' || e.repo_id === undefined) continue;
-      const ts = Number(e['@timestamp']);
-      if (!Number.isFinite(ts)) continue;
-      out.push({
-        action,
-        repo: e.repo,
-        repoId: String(e.repo_id),
-        at: new Date(ts),
-      });
-    }
-    url = res.next; // followed verbatim
-  }
-  return out;
+  if (mergeAliases && rekey)
+    throw new Error('--merge-aliases and --rekey are separate modes');
+  return { tenantId, apply, allowPartial, mergeAliases, rekey, out };
 }
 
 // ---------------------------------------------------------------------------
@@ -268,15 +220,20 @@ async function main(): Promise<void> {
       return;
     }
 
+    if (args.rekey) {
+      await runRekey({
+        prisma,
+        secrets,
+        tenantId,
+        apply: args.apply,
+        allowPartial: args.allowPartial,
+        out: args.out,
+      });
+      return;
+    }
+
     // 1. Every repo name this tenant holds GitHub data under.
-    const connections = await prisma.$queryRawUnsafe<
-      { id: string; repoFullName: string; secretRef: string | null }[]
-    >(
-      `SELECT id, COALESCE(config->>'repoFullName', name) AS "repoFullName", "secretRef"
-         FROM connections_connection
-        WHERE "tenantId" = $1 AND "sourceSystem" = 'github'`,
-      tenantId,
-    );
+    const connections = await loadConnections(prisma, tenantId);
     const names = new Set(connections.map((c) => c.repoFullName));
     for (const table of ROW_TABLES) {
       const rows = await prisma.$queryRawUnsafe<{ repoFullName: string }[]>(
@@ -288,113 +245,27 @@ async function main(): Promise<void> {
     const sortedNames = [...names].sort((a, b) => a.localeCompare(b));
     console.log(`  ${sortedNames.length} distinct repo names`);
 
-    // 2. Tokens per org: the org configuration's refs (ADR-0013), else a
-    //    connection's own ref for an org with no configuration row.
-    const orgs = await loadGithubOrgs(prisma, { tenantId });
-    const orgKeys = [...new Set(sortedNames.map(orgOfRepo))].sort();
-    const collectorRef = new Map<string, string>();
-    const auditRef = new Map<string, string>();
-    for (const o of orgs) {
-      const k = o.organization.toLowerCase();
-      if (o.secretRefs.tokenRef) collectorRef.set(k, o.secretRefs.tokenRef);
-      if (o.secretRefs.auditLogTokenRef)
-        auditRef.set(k, o.secretRefs.auditLogTokenRef);
-    }
-    for (const c of connections) {
-      const k = orgOfRepo(c.repoFullName);
-      if (!collectorRef.has(k) && c.secretRef) collectorRef.set(k, c.secretRef);
-    }
-
-    // 3. Audit log, once per org.
-    const lifecycle = new Map<string, RepoLifecycleEvent[]>(); // lowercased name
-    const orgReport: {
-      org: string;
-      auditRead: boolean;
-      lifecycleEntries?: number;
-      reason?: string;
-    }[] = [];
-    for (const org of orgKeys) {
-      const ref = auditRef.get(org);
-      const token = ref ? await secrets.resolve(tenantId, ref) : '';
-      if (!token) {
-        orgReport.push({
-          org,
-          auditRead: false,
-          reason: ref
-            ? `audit token ref "${ref}" has no value`
-            : 'no auditLogTokenRef configured',
-        });
-        continue;
-      }
-      const display =
-        orgs.find((o) => o.organization.toLowerCase() === org)?.organization ??
-        org;
-      try {
-        const entries = await readOrgLifecycle(display, token);
-        for (const e of entries) {
-          const k = e.repo.toLowerCase();
-          lifecycle.set(k, [
-            ...(lifecycle.get(k) ?? []),
-            { action: e.action, repoId: e.repoId, at: e.at },
-          ]);
-        }
-        orgReport.push({
-          org: display,
-          auditRead: true,
-          lifecycleEntries: entries.length,
-        });
-      } catch (err) {
-        orgReport.push({
-          org: display,
-          auditRead: false,
-          reason: (err as Error).message,
-        });
-      }
-    }
-    const unreachableOrgs = orgReport.filter((o) => !o.auditRead);
-    const auditReadOrgs = new Set(
-      orgReport.filter((o) => o.auditRead).map((o) => o.org.toLowerCase()),
-    );
-
-    // 4. Current id per name, and the timeline.
-    const tokenCache = new Map<string, string>();
-    const lookupCache = new Map<string, CurrentLookup>();
-    const plans: RepoPlan[] = [];
-    for (const name of sortedNames) {
-      const org = orgOfRepo(name);
-      if (!tokenCache.has(org)) {
-        const ref = collectorRef.get(org);
-        tokenCache.set(org, ref ? await secrets.resolve(tenantId, ref) : '');
-      }
-      const lk = name.toLowerCase();
-      const current =
-        lookupCache.get(lk) ??
-        (await lookupCurrent(name, tokenCache.get(org)!));
-      lookupCache.set(lk, current);
-      const timeline = buildTimeline(
-        name,
-        current.currentId,
-        lifecycle.get(lk) ?? [],
-      );
-      const decision = decideRepoPath({
-        timeline,
-        lookup: current.lookup,
-        auditRead: auditReadOrgs.has(org),
-      });
-      const multiGeneration = decision.path === 'multi';
-      plans.push({
-        repoFullName: name,
-        current,
-        timeline,
-        decision,
-        multiGeneration,
-        singleId:
-          decision.path === 'single' || decision.path === 'legacy'
-            ? generationAt(timeline, new Date())
-            : null,
-        tables: {},
-      });
-    }
+    // 2-4. Audit log per org, live id per name, and the timeline (shared with --rekey).
+    const {
+      orgReport,
+      unreachableOrgs,
+      names: evidence,
+    } = await loadNameEvidence({
+      prisma,
+      secrets,
+      tenantId,
+      sortedNames,
+      connections,
+    });
+    const plans: RepoPlan[] = evidence.map((e) => ({
+      ...e,
+      multiGeneration: e.decision.path === 'multi',
+      singleId:
+        e.decision.path === 'single' || e.decision.path === 'legacy'
+          ? generationAt(e.timeline, new Date())
+          : null,
+      tables: {},
+    }));
 
     // 5. Rows to fill.
     const collisions: Collision[] = [];

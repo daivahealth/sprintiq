@@ -83,6 +83,39 @@ export function buildTimeline(
   return { repoFullName, generations };
 }
 
+/**
+ * A name-based code-event key: `github:{owner/repo}:{pr|commit|branch}:{rest}`.
+ * GitHub repo names cannot contain `:` and a repo id contains no `/`, so an
+ * id-based key (or an audit / copilot key) can never match.
+ */
+const NAME_KEY = /^github:([^/:]+\/[^:]+):(pr|commit|branch):(.*)$/;
+
+/**
+ * The id-based key for a stored name-based raw-event key, from the generation
+ * the name pointed at when the event was collected. `null` = not a name-based
+ * code-event key (leave it alone). A name with no timeline is `legacy:{name}`.
+ */
+export function rekeyFor(
+  oldKey: string,
+  collectedAt: Date,
+  timelines: Map<string, RepoTimeline>,
+): string | null {
+  const m = NAME_KEY.exec(oldKey);
+  if (!m) return null;
+  const [, repoFullName, kind, rest] = m;
+  const t =
+    timelines.get(repoFullName) ?? buildTimeline(repoFullName, null, []);
+  return `github:${generationAt(t, collectedAt)}:${kind}:${rest}`;
+}
+
+/**
+ * The key for a re-keyed row whose canonical key is already held by a row from
+ * another name of the same repo id (a renamed repo's alias). Lineage stays on
+ * the row; the canonical key stays with the other one.
+ */
+export const aliasKey = (newKey: string, oldRepoFullName: string): string =>
+  `${newKey}#alias:${oldRepoFullName}`;
+
 /** The repo id the name pointed at `at`, or `legacy:{name}` when unresolvable. Never a guess. */
 export function generationAt(t: RepoTimeline, at: Date): string {
   if (t.generations.length === 0) return legacyRepoId(t.repoFullName);

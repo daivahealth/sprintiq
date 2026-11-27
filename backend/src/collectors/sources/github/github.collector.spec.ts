@@ -217,9 +217,7 @@ describe('GithubCollector.poll', () => {
     expect(commits).toHaveLength(1);
     // Deliberately the SAME key the default-branch walk mints, so a commit
     // reachable both ways converges on one row rather than double-counting.
-    expect(commits[0].idempotencyKey).toBe(
-      'github:acme/payments:commit:abc123',
-    );
+    expect(commits[0].idempotencyKey).toBe('github:1:commit:abc123');
     expect(commits[0].occurredAt).toBe('2026-09-01T10:00:00Z');
     expect(commits[0].collectionMode).toBe('backfill');
     expect(commits[0].data).toMatchObject({
@@ -234,6 +232,44 @@ describe('GithubCollector.poll', () => {
     expect(
       envelopes.filter((e) => e.externalRefs.pr_number === '7'),
     ).toHaveLength(1);
+  });
+
+  it("labels a renamed repo's envelopes with GitHub's canonical name and keys them on the id", async () => {
+    // athmahealth/prr was renamed to athmahealth/pas (repo 1271020243): the
+    // connection still says `prr`, so both aliases must converge on one label
+    // and one id-based key.
+    client.getRepoIdentity.mockResolvedValue(
+      identity({ id: '1271020243', fullName: 'athmahealth/pas' }),
+    );
+    client.listPullRequestsPage.mockResolvedValue({
+      items: [pull({ number: 7 })],
+      hasNextPage: false,
+    });
+    client.listCommitsPage.mockResolvedValue(emptyCommitsPage());
+    client.listPullRequestCommits.mockResolvedValue({
+      messages: ['m'],
+      commits: [
+        { sha: 'abc', message: 'm', authoredAt: '2026-09-01T10:00:00Z' },
+      ],
+    });
+
+    const { envelopes } = await collector.poll(
+      baseConnection({
+        config: { repoFullName: 'athmahealth/prr' },
+        repoId: '1271020243',
+      }),
+    );
+
+    expect(envelopes.length).toBeGreaterThanOrEqual(2);
+    for (const e of envelopes) {
+      expect(e.externalRefs.repo).toBe('athmahealth/pas');
+      expect(e.externalRefs.repo_id).toBe('1271020243');
+      expect(e.idempotencyKey).toMatch(/^github:1271020243:(pr|commit):/);
+      expect(e.data).toMatchObject({
+        repoFullName: 'athmahealth/pas',
+        repoId: '1271020243',
+      });
+    }
   });
 
   it('skips a PR commit carrying no sha rather than minting an unkeyable envelope', async () => {
@@ -1015,9 +1051,7 @@ describe('GithubCollector.poll', () => {
 
     expect(envelopes).toHaveLength(1);
     expect(envelopes[0].eventType).toBe('code.commit.pushed');
-    expect(envelopes[0].idempotencyKey).toBe(
-      'github:acme/payments:commit:abc123',
-    );
+    expect(envelopes[0].idempotencyKey).toBe('github:1:commit:abc123');
     expect(client.getCommitDetail).toHaveBeenCalledWith(
       'acme/payments',
       'tok',

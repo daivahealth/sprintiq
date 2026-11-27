@@ -1,4 +1,9 @@
-import { buildTimeline, generationAt } from './repo-timeline';
+import {
+  aliasKey,
+  buildTimeline,
+  generationAt,
+  rekeyFor,
+} from './repo-timeline';
 
 // The real athmahealth/cssd history: destroyed and recreated 19 s later.
 const cssd = buildTimeline('athmahealth/cssd', '1446771523', [
@@ -100,6 +105,63 @@ describe('repo generation timeline', () => {
     ]);
     expect(generationAt(t, new Date('2026-11-05T09:05:30Z'))).toBe(
       '1446771523',
+    );
+  });
+});
+
+describe('rekeyFor', () => {
+  const tl = new Map([['athmahealth/cssd', cssd]]);
+
+  it('re-keys a name-based key to the generation that was live at collection', () => {
+    expect(
+      rekeyFor(
+        'github:athmahealth/cssd:pr:1:code.pr.opened',
+        new Date('2026-09-20T00:00:00Z'),
+        tl,
+      ),
+    ).toBe('github:1359746320:pr:1:code.pr.opened');
+    expect(
+      rekeyFor(
+        'github:athmahealth/cssd:commit:abc',
+        new Date('2026-11-06T00:00:00Z'),
+        tl,
+      ),
+    ).toBe('github:1446771523:commit:abc');
+    expect(
+      rekeyFor(
+        'github:athmahealth/cssd:branch:feat/a:b:commit:abc',
+        new Date('2026-11-06T00:00:00Z'),
+        tl,
+      ),
+    ).toBe('github:1446771523:branch:feat/a:b:commit:abc');
+  });
+
+  it('a name with no timeline becomes legacy, never a guess', () => {
+    expect(rekeyFor('github:o/unknown:commit:abc', new Date(), new Map())).toBe(
+      'github:legacy:o/unknown:commit:abc',
+    );
+  });
+
+  it('leaves audit, copilot and already re-keyed keys alone', () => {
+    expect(rekeyFor('github:audit:doc1', new Date(), tl)).toBeNull();
+    expect(
+      rekeyFor(
+        'github:copilot:athmahealth:2026-11-01:report:h',
+        new Date(),
+        tl,
+      ),
+    ).toBeNull();
+    expect(rekeyFor('github:1446771523:commit:abc', new Date(), tl)).toBeNull();
+    expect(
+      rekeyFor('github:1446771523:commit:abc#alias:o/r', new Date(), tl),
+    ).toBeNull();
+  });
+});
+
+describe('aliasKey', () => {
+  it('keeps lineage under the old name when the canonical key is taken', () => {
+    expect(aliasKey('github:1271020243:commit:abc', 'athmahealth/prr')).toBe(
+      'github:1271020243:commit:abc#alias:athmahealth/prr',
     );
   });
 });

@@ -42,6 +42,8 @@ Everything GitHub-sourced is keyed on the name. `code_pull_request` is unique on
 
 **The backfill is deliberately conservative.** A filled row is never revisited, so `--apply` refuses on incomplete evidence (unreadable organisation audit log, failed repository lookup, missing token, rate limit) unless `--allow-partial` is passed, which leaves the affected names NULL. For a name with several generations, a row whose raw events span more than one generation was overwritten by the later repository: it is given the latest generation and listed as a collision.
 
+**Raw-event keys are re-keyed, not rewritten.** The backfill's `--rekey` mode moves `collectors_raw_event.idempotencyKey` from the name to the id of the generation live at `collectedAt`. For a renamed repo's alias, a key already held by the other name's row becomes `<key>#alias:<oldRepoFullName>` so lineage survives; any other collision is reported (`unresolvedCollisions`) and left unwritten. Raw events are never deleted. The poller labels a renamed repo's envelopes with GitHub's canonical `full_name`, so both alias connections converge on one label as well as one key.
+
 **Lineage is preserved.** Raw events keep the name they were collected under; the id is recoverable from the audit log timeline and the backfill report, and every run is audit-logged.
 
 ## Alternatives considered

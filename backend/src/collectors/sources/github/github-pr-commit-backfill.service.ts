@@ -175,9 +175,7 @@ export class GithubPrCommitBackfillService {
           this.commitEnvelope(
             connection.id,
             pr.repoFullName,
-            // The PR row's own id, else its connection's (ADR-0015); omitted,
-            // never invented, when neither is known yet.
-            pr.repoId ?? connection.repoId ?? undefined,
+            pr.repoId,
             commit,
           ),
         );
@@ -251,7 +249,7 @@ export class GithubPrCommitBackfillService {
   private commitEnvelope(
     connectionId: string,
     repoFullName: string,
-    repoId: string | undefined,
+    repoId: string,
     commit: {
       sha: string;
       message: string;
