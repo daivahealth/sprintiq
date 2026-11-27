@@ -1,5 +1,6 @@
 import { EventTypes } from '../../../common/events/event-types';
 import {
+  buildCommitBranchEnvelope,
   buildCommitEnvelope,
   commitIdempotencyKey,
 } from './github-commit-envelope';
@@ -52,5 +53,41 @@ describe('buildCommitEnvelope', () => {
       discoveredBy: 'github-audit-compare',
     });
     expect(e.idempotencyKey).toBe('github:acme/ehr:commit:0defa5a6e4');
+  });
+});
+
+describe('repo_id on envelopes (ADR-0015)', () => {
+  it('puts repo_id on the commit envelope without changing the key', () => {
+    const e = buildCommitEnvelope({
+      connectionId: 'c',
+      mode: 'poll',
+      repoFullName: 'o/r',
+      repoId: '9',
+      payload: {
+        repoFullName: 'o/r',
+        sha: 's',
+        message: 'm',
+        authoredAt: '2026-01-01T00:00:00Z',
+      },
+    });
+    expect(e.externalRefs.repo_id).toBe('9');
+    expect((e.data as { repoId?: string }).repoId).toBe('9');
+    expect(e.idempotencyKey).toBe('github:o/r:commit:s'); // unchanged until A2
+  });
+
+  it('puts repo_id on the branch envelope and omits it when unknown', () => {
+    const args = {
+      connectionId: 'c',
+      repoFullName: 'o/r',
+      branch: 'b',
+      sha: 's',
+      observedAt: '2026-01-01T00:00:00Z',
+    };
+    const withId = buildCommitBranchEnvelope({ ...args, repoId: '9' });
+    expect(withId.externalRefs.repo_id).toBe('9');
+    expect((withId.data as { repoId?: string }).repoId).toBe('9');
+    const without = buildCommitBranchEnvelope(args);
+    expect(without.externalRefs).not.toHaveProperty('repo_id');
+    expect(without.data).not.toHaveProperty('repoId');
   });
 });

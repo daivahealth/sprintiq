@@ -202,9 +202,11 @@ export class GithubCollector extends BaseSourceCollector {
     }
     const number = String(body.number ?? pr.number);
     const { eventType, state } = mapAction(body.action, Boolean(pr.merged));
+    const repoId = webhookRepoId(body, connection);
 
     const payload: CodePullRequestPayload = {
       repoFullName,
+      ...(repoId ? { repoId } : {}),
       externalNumber: number,
       title: pr.title ?? '',
       branch: pr.head?.ref ?? '',
@@ -229,6 +231,7 @@ export class GithubCollector extends BaseSourceCollector {
         pr.updated_at ?? pr.created_at,
         pr.user?.login,
         payload,
+        repoId,
       ),
     ];
   }
@@ -251,6 +254,7 @@ export class GithubCollector extends BaseSourceCollector {
     if (!repoFullName || commits.length === 0) {
       return [];
     }
+    const repoId = webhookRepoId(body, connection);
     return commits
       .filter((c) => typeof c.id === 'string')
       .map((c) => {
@@ -280,6 +284,7 @@ export class GithubCollector extends BaseSourceCollector {
           'webhook',
           repoFullName,
           payload,
+          repoId,
         );
       });
   }
@@ -376,6 +381,10 @@ export class GithubCollector extends BaseSourceCollector {
       }
     }
 
+    // The id resolved above, carried down to every envelope this walk mints
+    // (the stored `connection.repoId` is still NULL on the first poll after
+    // the org sync, so it cannot be read from `connection` itself).
+    const walked: Connection = { ...connection, repoId };
     const cursors: GithubSyncCursors = {
       ...((connection.syncCursors as GithubSyncCursors | null) ?? {}),
     };
@@ -383,14 +392,14 @@ export class GithubCollector extends BaseSourceCollector {
 
     const prResult = cursors.prBackfillDone
       ? await this.incrementalPullRequests(
-          connection,
+          walked,
           repoFullName,
           token,
           cursors,
           budgets.pr,
         )
       : await this.backfillPullRequests(
-          connection,
+          walked,
           repoFullName,
           token,
           cursors,
@@ -404,7 +413,7 @@ export class GithubCollector extends BaseSourceCollector {
 
     if (!rateLimitedUntil) {
       const commitResult = await this.syncCommits(
-        connection,
+        walked,
         repoFullName,
         token,
         cursors,
@@ -1127,11 +1136,13 @@ export class GithubCollector extends BaseSourceCollector {
     mode: CollectionMode,
     repoFullName: string,
     payload: CodeCommitPayload,
+    repoId: string | undefined = connection.repoId ?? undefined,
   ): CanonicalEnvelope {
     return buildCommitEnvelope({
       connectionId: connection.id,
       mode,
       repoFullName,
+      repoId,
       payload,
       collectedAt: this.nowIso(),
     });
@@ -1146,6 +1157,7 @@ export class GithubCollector extends BaseSourceCollector {
     occurredAt: string,
     actorLogin: string | undefined,
     payload: CodePullRequestPayload,
+    repoId: string | undefined = connection.repoId ?? undefined,
   ): CanonicalEnvelope {
     return {
       schemaVersion: '1.0',
@@ -1162,11 +1174,30 @@ export class GithubCollector extends BaseSourceCollector {
         repo: repoFullName,
         pr_number: number,
         org: repoFullName.split('/')[0] ?? '',
+        ...(repoId ? { repo_id: repoId } : {}),
       },
       actor: { sourceLogin: actorLogin },
-      data: payload as unknown as Record<string, unknown>,
+      data: (repoId
+        ? { ...payload, repoId }
+        : payload) as unknown as Record<string, unknown>,
     };
   }
+}
+
+/**
+ * The repository id a webhook delivery names (`repository.id`, a number), else
+ * the connection's stored one. Never invented: absent both, the event carries
+ * none and the projection leaves the row's id alone.
+ */
+function webhookRepoId(
+  body: { repository?: { id?: unknown } },
+  connection: Connection,
+): string | undefined {
+  const id = body.repository?.id;
+  if (typeof id === 'number' || (typeof id === 'string' && id !== '')) {
+    return String(id);
+  }
+  return connection.repoId ?? undefined;
 }
 
 /**

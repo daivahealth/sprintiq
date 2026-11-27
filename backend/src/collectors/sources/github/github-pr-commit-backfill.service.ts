@@ -172,7 +172,14 @@ export class GithubPrCommitBackfillService {
         }
         const ingested = await this.ingestion.ingest(
           tenantId,
-          this.commitEnvelope(connection.id, pr.repoFullName, commit),
+          this.commitEnvelope(
+            connection.id,
+            pr.repoFullName,
+            // The PR row's own id, else its connection's (ADR-0015); omitted,
+            // never invented, when neither is known yet.
+            pr.repoId ?? connection.repoId ?? undefined,
+            commit,
+          ),
         );
         if (ingested.status === 'accepted') {
           commitsIngested++;
@@ -244,6 +251,7 @@ export class GithubPrCommitBackfillService {
   private commitEnvelope(
     connectionId: string,
     repoFullName: string,
+    repoId: string | undefined,
     commit: {
       sha: string;
       message: string;
@@ -277,6 +285,7 @@ export class GithubPrCommitBackfillService {
       connectionId,
       mode: 'backfill',
       repoFullName,
+      repoId,
       payload,
     });
   }

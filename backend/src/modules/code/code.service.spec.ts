@@ -574,3 +574,159 @@ describe('CodeService — verification lookups are tenant-scoped', () => {
     });
   });
 });
+
+describe('CodeService — repository id (ADR-0015)', () => {
+  function setup() {
+    const prisma = {
+      pullRequest: {
+        upsert: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      prReview: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      commit: {
+        upsert: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      commitBranch: {
+        upsert: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    const handlers = new Map<string, (e: never) => Promise<void>>();
+    const eventBus = {
+      subscribe: jest.fn((t: string, fn: never) => handlers.set(t, fn)),
+    } as unknown as EventBus;
+    new CodeService(
+      prisma as unknown as PrismaService,
+      eventBus,
+    ).onModuleInit();
+    return { prisma, handlers };
+  }
+  const base = {
+    tenantId: 'tenant_a',
+    connectionId: 'c1',
+    sourceEventIds: ['r1'],
+    occurredAt: new Date('2026-11-06T00:00:00Z'),
+  };
+
+  it('writes repoId on a new PR, its reviews, commits and branch links', async () => {
+    const { prisma, handlers } = setup();
+    await handlers.get(EventTypes.CODE_PR_OPENED)!({
+      ...base,
+      type: EventTypes.CODE_PR_OPENED,
+      payload: {
+        repoId: '1446771523',
+        repoFullName: 'athmahealth/cssd',
+        externalNumber: '1',
+        title: 't',
+        branch: 'b',
+        state: 'open',
+        reviews: [
+          {
+            externalId: 'rv1',
+            isBot: false,
+            state: 'approved',
+            hasBody: false,
+            submittedAt: '2026-11-06T00:00:00Z',
+          },
+        ],
+      },
+    } as never);
+    await handlers.get(EventTypes.CODE_COMMIT_PUSHED)!({
+      ...base,
+      type: EventTypes.CODE_COMMIT_PUSHED,
+      payload: {
+        repoId: '1446771523',
+        repoFullName: 'athmahealth/cssd',
+        sha: 's1',
+        message: 'm',
+        authoredAt: '2026-11-06T00:00:00Z',
+      },
+    } as never);
+    await handlers.get(EventTypes.CODE_COMMIT_BRANCH_OBSERVED)!({
+      ...base,
+      type: EventTypes.CODE_COMMIT_BRANCH_OBSERVED,
+      payload: {
+        repoId: '1446771523',
+        repoFullName: 'athmahealth/cssd',
+        branch: 'b',
+        sha: 's1',
+        observedAt: '2026-11-06T00:00:00Z',
+      },
+    } as never);
+
+    const create = (m: jest.Mock) =>
+      (m.mock.calls[0][0] as { create: { repoId?: string } }).create;
+    expect(create(prisma.pullRequest.upsert).repoId).toBe('1446771523');
+    expect(create(prisma.commit.upsert).repoId).toBe('1446771523');
+    expect(create(prisma.commitBranch.upsert).repoId).toBe('1446771523');
+    const reviews = (
+      prisma.prReview.createMany.mock.calls[0][0] as {
+        data: { repoId?: string }[];
+      }
+    ).data;
+    expect(reviews[0].repoId).toBe('1446771523');
+    // isolation: every fill is tenant-scoped
+    for (const m of [
+      prisma.pullRequest.updateMany,
+      prisma.commit.updateMany,
+      prisma.commitBranch.updateMany,
+    ]) {
+      expect(m).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            tenantId: 'tenant_a',
+            repoId: null,
+          }) as unknown,
+          data: { repoId: '1446771523' },
+        }),
+      );
+    }
+  });
+
+  it('fills a NULL repoId on update but never replaces a set one', async () => {
+    const { prisma, handlers } = setup();
+    await handlers.get(EventTypes.CODE_PR_OPENED)!({
+      ...base,
+      type: EventTypes.CODE_PR_OPENED,
+      payload: {
+        repoId: '2',
+        repoFullName: 'o/r',
+        externalNumber: '9',
+        title: 't',
+        branch: 'b',
+        state: 'open',
+      },
+    } as never);
+    // The fill is conditional on the stored value being NULL, and the upsert
+    // update branch never carries repoId, so a stored '1' stays '1'.
+    const upsertArg = prisma.pullRequest.upsert.mock.calls[0][0] as {
+      update: Record<string, unknown>;
+    };
+    expect(upsertArg.update).not.toHaveProperty('repoId');
+    expect(prisma.pullRequest.updateMany).toHaveBeenCalledWith({
+      where: {
+        tenantId: 'tenant_a',
+        repoFullName: 'o/r',
+        externalNumber: '9',
+        repoId: null,
+      },
+      data: { repoId: '2' },
+    });
+  });
+
+  it('does not touch repoId when the event carries none', async () => {
+    const { prisma, handlers } = setup();
+    await handlers.get(EventTypes.CODE_COMMIT_PUSHED)!({
+      ...base,
+      type: EventTypes.CODE_COMMIT_PUSHED,
+      payload: {
+        repoFullName: 'o/r',
+        sha: 's',
+        message: 'm',
+        authoredAt: '2026-11-06T00:00:00Z',
+      },
+    } as never);
+    expect(prisma.commit.updateMany).not.toHaveBeenCalled();
+  });
+});

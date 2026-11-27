@@ -41,6 +41,7 @@ export function commitBranchIdempotencyKey(
 export function buildCommitBranchEnvelope(args: {
   connectionId: string;
   repoFullName: string;
+  repoId?: string;
   branch: string;
   sha: string;
   observedAt: string;
@@ -48,6 +49,7 @@ export function buildCommitBranchEnvelope(args: {
 }): CanonicalEnvelope {
   const payload: CodeCommitBranchObservedPayload = {
     repoFullName: args.repoFullName,
+    ...(args.repoId ? { repoId: args.repoId } : {}),
     branch: args.branch,
     sha: args.sha,
     observedAt: args.observedAt,
@@ -70,6 +72,7 @@ export function buildCommitBranchEnvelope(args: {
       repo: args.repoFullName,
       sha: args.sha,
       ref: args.branch,
+      ...(args.repoId ? { repo_id: args.repoId } : {}),
       ...(args.extraRefs ?? {}),
     },
     data: payload as unknown as Record<string, unknown>,
@@ -80,11 +83,15 @@ export function buildCommitEnvelope(args: {
   connectionId: string;
   mode: CollectionMode;
   repoFullName: string;
+  repoId?: string;
   payload: CodeCommitPayload;
   extraRefs?: Record<string, string>;
   collectedAt?: string;
 }): CanonicalEnvelope {
-  const { connectionId, mode, repoFullName, payload } = args;
+  const { connectionId, mode, repoFullName } = args;
+  const payload: CodeCommitPayload = args.repoId
+    ? { ...args.payload, repoId: args.repoId }
+    : args.payload;
   return {
     schemaVersion: '1.0',
     eventId: newId(),
@@ -98,6 +105,7 @@ export function buildCommitEnvelope(args: {
     externalRefs: {
       repo: repoFullName,
       sha: payload.sha,
+      ...(args.repoId ? { repo_id: args.repoId } : {}),
       ...(args.extraRefs ?? {}),
     },
     actor: { sourceLogin: payload.authorLogin },

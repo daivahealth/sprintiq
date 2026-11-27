@@ -32,6 +32,12 @@ export interface CodeReviewRef {
 }
 
 export interface CodePullRequestPayload {
+  /**
+   * GitHub repository id (ADR-0015) — the repo's identity; `repoFullName` is
+   * its label. Optional only because raw events stored before 2026-11-27 lack
+   * it; every collector sets it, and replays inject it (Task 10).
+   */
+  repoId?: string;
   repoFullName: string; // e.g. acme/payments
   externalNumber: string;
   title: string;
@@ -80,6 +86,12 @@ export interface CodePullRequestPayload {
  * detail fetch; webhook-only commits carry filesChanged and 0/0 LOC until then.
  */
 export interface CodeCommitPayload {
+  /**
+   * GitHub repository id (ADR-0015) — the repo's identity; `repoFullName` is
+   * its label. Optional only because raw events stored before 2026-11-27 lack
+   * it; every collector sets it, and replays inject it (Task 10).
+   */
+  repoId?: string;
   repoFullName: string;
   sha: string;
   message: string;
@@ -117,6 +129,12 @@ export interface CodeCommitPayload {
  * earliest. Lineage for "which branches has this work been on", merged or not.
  */
 export interface CodeCommitBranchObservedPayload {
+  /**
+   * GitHub repository id (ADR-0015) — the repo's identity; `repoFullName` is
+   * its label. Optional only because raw events stored before 2026-11-27 lack
+   * it; every collector sets it, and replays inject it (Task 10).
+   */
+  repoId?: string;
   repoFullName: string;
   branch: string;
   sha: string;

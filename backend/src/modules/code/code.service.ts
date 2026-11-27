@@ -111,9 +111,22 @@ export class CodeService implements OnModuleInit {
     };
     await this.prisma.commitBranch.upsert({
       where: { tenantId_repoFullName_branch_sha: key },
-      create: { id: newId(), ...key, firstSeenAt: seenAt },
+      create: {
+        id: newId(),
+        ...key,
+        repoId: p.repoId ?? null,
+        firstSeenAt: seenAt,
+      },
       update: {},
     });
+    if (p.repoId) {
+      // Fill-only: a row written before the repo id was known gets it; a set
+      // value is never replaced.
+      await this.prisma.commitBranch.updateMany({
+        where: { ...key, repoId: null },
+        data: { repoId: p.repoId },
+      });
+    }
     await this.prisma.commitBranch.updateMany({
       where: { ...key, firstSeenAt: { gt: seenAt } },
       data: { firstSeenAt: seenAt },
@@ -153,10 +166,22 @@ export class CodeService implements OnModuleInit {
         tenantId: event.tenantId,
         repoFullName: c.repoFullName,
         sha: c.sha,
+        repoId: c.repoId ?? null,
         ...fields,
       },
       update: fields,
     });
+    if (c.repoId) {
+      await this.prisma.commit.updateMany({
+        where: {
+          tenantId: event.tenantId,
+          repoFullName: c.repoFullName,
+          sha: c.sha,
+          repoId: null,
+        },
+        data: { repoId: c.repoId },
+      });
+    }
     this.logger.debug(`upserted commit ${c.repoFullName}@${c.sha.slice(0, 7)}`);
   }
 
@@ -222,6 +247,7 @@ export class CodeService implements OnModuleInit {
         tenantId: event.tenantId,
         repoFullName: p.repoFullName,
         externalNumber: p.externalNumber,
+        repoId: p.repoId ?? null,
         commitMessages: commitMessages ?? [],
         ...fields,
         ...reviewFields,
@@ -234,6 +260,18 @@ export class CodeService implements OnModuleInit {
         ...(commitMessages ? { commitMessages } : {}),
       },
     });
+
+    if (p.repoId) {
+      await this.prisma.pullRequest.updateMany({
+        where: {
+          tenantId: event.tenantId,
+          repoFullName: p.repoFullName,
+          externalNumber: p.externalNumber,
+          repoId: null,
+        },
+        data: { repoId: p.repoId },
+      });
+    }
 
     await this.recordReviews(event, p);
 
@@ -266,6 +304,7 @@ export class CodeService implements OnModuleInit {
         tenantId: event.tenantId,
         connectionId: event.connectionId ?? '',
         repoFullName: p.repoFullName,
+        repoId: p.repoId ?? null,
         externalNumber: p.externalNumber,
         externalId: r.externalId,
         reviewerLogin: r.reviewerLogin ?? null,

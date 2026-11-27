@@ -540,6 +540,7 @@ export class GithubAuditSyncService {
         id: true,
         connectionId: true,
         repoFullName: true,
+        repoId: true,
         ref: true,
         commitOutcomes: true,
         updatedAt: true,
@@ -557,6 +558,7 @@ export class GithubAuditSyncService {
           buildCommitBranchEnvelope({
             connectionId: r.connectionId,
             repoFullName: r.repoFullName,
+            repoId: r.repoId ?? undefined,
             branch: r.ref,
             sha: o.sha,
             // When the range completed: the best record of when the commit
@@ -1793,6 +1795,7 @@ export class GithubAuditSyncService {
       id: newId(),
       tenantId: ctx.tenantId,
       repoFullName: repo,
+      repoId: connection.repoId ?? null,
       seenAt: ctx.now,
       ...t,
     }));
@@ -1809,6 +1812,7 @@ export class GithubAuditSyncService {
             runId: ctx.runId,
             connectionId: connection.id,
             repoFullName: repo,
+            repoId: connection.repoId ?? null,
             ref: r.ref,
             baseSha: r.baseSha ?? null,
             baseRef: r.baseRef ?? null,
@@ -2020,6 +2024,7 @@ export class GithubAuditSyncService {
       id: newId(),
       tenantId: ctx.tenantId,
       repoFullName: repo,
+      repoId: connection.repoId ?? null,
       seenAt: ctx.now,
       ...t,
     }));
@@ -2036,6 +2041,7 @@ export class GithubAuditSyncService {
             runId: ctx.runId,
             connectionId: connection.id,
             repoFullName: repo,
+            repoId: connection.repoId ?? null,
             ref: r.ref,
             baseSha: r.baseSha ?? null,
             baseRef: r.baseRef ?? null,
@@ -2151,6 +2157,7 @@ export class GithubAuditSyncService {
             runId: ctx.runId,
             connectionId: connection.id,
             repoFullName: repo,
+            repoId: connection.repoId ?? null,
             ref: r.ref,
             baseSha: r.baseSha ?? null,
             baseRef: r.baseRef ?? null,
@@ -2174,6 +2181,7 @@ export class GithubAuditSyncService {
             id: newId(),
             tenantId: ctx.tenantId,
             repoFullName: repo,
+            repoId: connection.repoId ?? null,
             ref: u.ref,
             sha: u.sha,
             seenAt: ctx.now,
@@ -2440,6 +2448,7 @@ export class GithubAuditSyncService {
             connectionId: connection.id,
             mode: 'poll',
             repoFullName: range.repoFullName,
+            repoId: range.repoId ?? connection.repoId ?? undefined,
             payload,
             extraRefs: {
               ref: range.ref,
@@ -2499,6 +2508,7 @@ export class GithubAuditSyncService {
             buildCommitBranchEnvelope({
               connectionId: connection.id,
               repoFullName: range.repoFullName,
+              repoId: range.repoId ?? connection.repoId ?? undefined,
               branch: range.ref,
               sha: c.sha,
               observedAt,
