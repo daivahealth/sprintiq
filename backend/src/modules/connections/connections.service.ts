@@ -175,6 +175,8 @@ export interface CreateConnectionInput {
   config?: Record<string, unknown>;
   secretRef?: string;
   webhookSecretRef?: string;
+  /** GitHub repository id (ADR-0015); decimal string. */
+  repoId?: string;
 }
 
 /**
@@ -199,6 +201,7 @@ export class ConnectionsService {
         config: (input.config ?? {}) as Prisma.InputJsonValue,
         secretRef: input.secretRef,
         webhookSecretRef: input.webhookSecretRef,
+        repoId: input.repoId ?? null,
         syncCursors: {},
         rateLimitState: {},
         status: 'active',
@@ -840,6 +843,7 @@ export class ConnectionsService {
       secretRef?: string;
       webhookSecretRef?: string;
       status: string;
+      repoId?: string;
     },
   ): Promise<void> {
     await this.prisma.connection.update({
@@ -851,6 +855,15 @@ export class ConnectionsService {
         status: input.status,
       },
     });
+    // Fill repoId only where it is still NULL; a different existing value is a
+    // new repo generation and is handled separately (ADR-0015). `id` is
+    // already tenant-specific.
+    if (input.repoId) {
+      await this.prisma.connection.updateMany({
+        where: { id, repoId: null },
+        data: { repoId: input.repoId },
+      });
+    }
   }
 
   async setStatus(id: string, status: string): Promise<void> {

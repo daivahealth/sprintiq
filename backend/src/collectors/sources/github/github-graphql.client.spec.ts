@@ -708,11 +708,13 @@ describe('GithubGraphqlClient', () => {
                 pageInfo: { hasNextPage: true, endCursor: 'R1' },
                 nodes: [
                   {
+                    databaseId: 11,
                     nameWithOwner: 'athmahealth/amb',
                     isArchived: false,
                     isDisabled: false,
                   },
                   {
+                    databaseId: 12,
                     nameWithOwner: 'athmahealth/old',
                     isArchived: true,
                     isDisabled: false,
@@ -730,8 +732,18 @@ describe('GithubGraphqlClient', () => {
     });
 
     expect(page.items).toEqual([
-      { full_name: 'athmahealth/amb', archived: false, disabled: false },
-      { full_name: 'athmahealth/old', archived: true, disabled: false },
+      {
+        id: 11,
+        full_name: 'athmahealth/amb',
+        archived: false,
+        disabled: false,
+      },
+      {
+        id: 12,
+        full_name: 'athmahealth/old',
+        archived: true,
+        disabled: false,
+      },
     ]);
     expect(page.endCursor).toBe('R1');
   });

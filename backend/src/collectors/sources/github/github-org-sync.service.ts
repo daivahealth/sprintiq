@@ -81,6 +81,7 @@ export class GithubOrgSyncService {
           continue;
         }
 
+        const repoId = repo.id ? String(repo.id) : undefined;
         const existing = await this.connections.findByTenantSourceAndName(
           tenantId,
           'github',
@@ -94,6 +95,7 @@ export class GithubOrgSyncService {
             secretRef,
             webhookSecretRef: existing.webhookSecretRef ?? undefined,
             status: 'active',
+            ...(repoId ? { repoId } : {}),
           });
           result.updated++;
         } else {
@@ -102,6 +104,7 @@ export class GithubOrgSyncService {
             name: repo.full_name,
             config: { repoFullName: repo.full_name, backfillSince },
             secretRef,
+            ...(repoId ? { repoId } : {}),
           });
           result.created++;
         }

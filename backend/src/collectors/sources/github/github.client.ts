@@ -60,6 +60,8 @@ export function commitParentCount(commit: GithubCommit): number | undefined {
 }
 
 export interface GithubRepo {
+  /** GitHub repository id — the repo's identity (ADR-0015). */
+  id: number;
   full_name: string;
   archived: boolean;
   disabled: boolean;

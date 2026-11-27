@@ -5,6 +5,7 @@ import { GithubClient, GithubPage, GithubRepo } from './github.client';
 
 function repo(overrides: Partial<GithubRepo> = {}): GithubRepo {
   return {
+    id: 1,
     full_name: 'athmahealth/api',
     archived: false,
     disabled: false,
@@ -173,5 +174,46 @@ describe('GithubOrgSyncService', () => {
 
     expect(result.rateLimited).toBe(true);
     expect(connections.create).not.toHaveBeenCalled();
+  });
+
+  it('stores the GitHub repository id on created and existing connections', async () => {
+    client.listOrgReposPage.mockResolvedValue({
+      items: [
+        repo({ id: 1446771523, full_name: 'athmahealth/cssd' }),
+        repo({ id: 42, full_name: 'athmahealth/existing' }),
+        repo({ id: 0, full_name: 'athmahealth/unknown' }),
+      ],
+      hasNextPage: false,
+    });
+    connections.findByTenantSourceAndName.mockImplementation((async (
+      _t: string,
+      _s: string,
+      name: string,
+    ) =>
+      name === 'athmahealth/existing'
+        ? { id: 'c1', config: {}, webhookSecretRef: null }
+        : null) as never);
+
+    await service.syncOrgRepos('tenant_a', 'athmahealth', 'ref', 'tok', 90);
+
+    expect(connections.create).toHaveBeenCalledWith(
+      'tenant_a',
+      expect.objectContaining({
+        name: 'athmahealth/cssd',
+        repoId: '1446771523',
+      }),
+    );
+    expect(connections.updateConfig).toHaveBeenCalledWith(
+      'c1',
+      expect.objectContaining({ repoId: '42' }),
+    );
+    // unknown id (0) is never written as a repoId
+    const unknownCall = connections.create.mock.calls.find(
+      (c) => c[1].name === 'athmahealth/unknown',
+    );
+    expect(unknownCall?.[1]).not.toHaveProperty('repoId');
+    for (const call of connections.findByTenantSourceAndName.mock.calls) {
+      expect(call[0]).toBe('tenant_a');
+    }
   });
 });

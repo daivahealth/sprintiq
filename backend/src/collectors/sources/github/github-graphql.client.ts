@@ -357,6 +357,7 @@ export class GithubGraphqlClient implements GithubSourceClient {
       items: (repos.nodes ?? [])
         .filter((n): n is RepoNode => Boolean(n))
         .map((n) => ({
+          id: n.databaseId ?? 0,
           full_name: n.nameWithOwner,
           archived: Boolean(n.isArchived),
           disabled: Boolean(n.isDisabled),
@@ -1311,7 +1312,7 @@ query Repos($org: String!, $first: Int!, $after: String) {
   organization(login: $org) {
     repositories(first: $first, after: $after) {
       pageInfo { hasNextPage endCursor }
-      nodes { nameWithOwner isArchived isDisabled }
+      nodes { databaseId nameWithOwner isArchived isDisabled }
     }
   }
 }`;
@@ -1399,6 +1400,7 @@ interface CommitNode {
 }
 
 interface RepoNode {
+  databaseId?: number | null;
   nameWithOwner: string;
   isArchived?: boolean;
   isDisabled?: boolean;
