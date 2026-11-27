@@ -24,7 +24,8 @@
     "prisma:studio": "prisma studio",
     "seed": "ts-node prisma/seed.ts",
     "identity:overrides": "ts-node scripts/apply-identity-overrides.ts",
-    "digest:roster": "ts-node scripts/seed-tracked-developers.ts"
+    "digest:roster": "ts-node scripts/seed-tracked-developers.ts",
+    "github:repo-identity": "ts-node scripts/github-repo-identity.ts"
   },
   "prisma": {
     "seed": "ts-node prisma/seed.ts"
