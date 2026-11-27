@@ -9,6 +9,7 @@ import {
 } from '../../src/collectors/sources/github/github-orgs';
 import {
   AliasRow,
+  findRelabelCollisions,
   planAliasMerge,
 } from '../../src/collectors/sources/github/repo-alias-merge';
 import { lookupCurrent } from './github-api';
@@ -246,6 +247,37 @@ export async function runMergeAliases(
         );
         fieldsCopied = r.n;
       }
+      // A relabel lands under the canonical name, whose unique key ignores
+      // repoId: canonical-name rows of another (or NULL) repoId with the same
+      // natural key would make it fail, so the repoId is blocked, not guessed.
+      if (relabelIds.length && !spec.neverDelete) {
+        const relabelSet = new Set(relabelIds);
+        const relabelKeys = aliasRows
+          .filter((r) => relabelSet.has(r.id))
+          .map((r) => r.key);
+        const others = await prisma.$queryRawUnsafe<Record<string, string>[]>(
+          `SELECT id, ${spec.keyColumns.map(q).join(', ')}
+             FROM ${spec.table}
+            WHERE "tenantId" = $1 AND lower("repoFullName") = lower($2)
+              AND "repoId" IS DISTINCT FROM $3`,
+          tenantId,
+          plan.canonicalName,
+          repoId,
+        );
+        const colliding = findRelabelCollisions(
+          relabelKeys,
+          others.map((r) => ({
+            id: r.id,
+            key: spec.keyColumns.map((c) => r[c]).join('\u0000'),
+          })),
+        );
+        if (colliding.length) {
+          const reason = `relabel would collide with ${colliding.length} canonical-name rows of other repo ids in ${spec.table}`;
+          plan.blockedReason = plan.blockedReason
+            ? `${plan.blockedReason}; ${reason}`
+            : reason;
+        }
+      }
       plan.tables.push({
         spec,
         deleteIds,
@@ -323,11 +355,14 @@ export async function runMergeAliases(
   // 5. Apply: one transaction per repoId; one audit row per run.
   const totals: Record<string, TableCounts> = {};
   const completed: string[] = [];
+  const leftoverAliasRows: Record<string, Record<string, number>> = {};
+  let failedRepoId: string | null = null;
   let applyError: Error | null = null;
   try {
     for (const p of plans) {
       if (p.blockedReason || !p.canonicalName) continue;
       const canonicalName = p.canonicalName;
+      failedRepoId = p.repoId;
       await prisma.$transaction(
         async (tx) => {
           for (const t of p.tables) {
@@ -345,22 +380,38 @@ export async function runMergeAliases(
                 t.pairs.map((x) => x.canonicalId),
               );
             }
+            // Re-asserted at write time: collectors keep polling both names.
             if (t.deleteIds.length) {
               await tx.$executeRawUnsafe(
-                `DELETE FROM ${table} WHERE "tenantId" = $1 AND id = ANY($2::text[])`,
+                `DELETE FROM ${table}
+                  WHERE "tenantId" = $1 AND id = ANY($2::text[])
+                    AND "repoId" = $3 AND lower("repoFullName") <> lower($4)`,
                 tenantId,
                 t.deleteIds,
+                p.repoId,
+                canonicalName,
               );
             }
             if (t.relabelIds.length) {
               await tx.$executeRawUnsafe(
-                `UPDATE ${table} SET "repoFullName" = $3
-                  WHERE "tenantId" = $1 AND id = ANY($2::text[])`,
+                `UPDATE ${table} SET "repoFullName" = $4
+                  WHERE "tenantId" = $1 AND id = ANY($2::text[])
+                    AND "repoId" = $3 AND lower("repoFullName") <> lower($4)`,
                 tenantId,
                 t.relabelIds,
+                p.repoId,
                 canonicalName,
               );
             }
+            const [left] = await tx.$queryRawUnsafe<{ n: number }[]>(
+              `SELECT count(*)::int AS n FROM ${table}
+                WHERE "tenantId" = $1 AND "repoId" = $2
+                  AND lower("repoFullName") <> lower($3)`,
+              tenantId,
+              p.repoId,
+              canonicalName,
+            );
+            (leftoverAliasRows[p.repoId] ??= {})[table] = left.n;
           }
         },
         { timeout: 300_000, maxWait: 30_000 },
@@ -376,6 +427,7 @@ export async function runMergeAliases(
         acc.fieldsCopied += t.counts.fieldsCopied;
       }
       completed.push(p.repoId);
+      failedRepoId = null;
     }
   } catch (err) {
     applyError = err as Error;
@@ -392,8 +444,9 @@ export async function runMergeAliases(
         targetId: tenantId,
         metadata: {
           outcome: applyError ? 'failed' : 'completed',
-          ...(applyError ? { error: applyError.message } : {}),
+          ...(applyError ? { error: applyError.message, failedRepoId } : {}),
           counts: totals,
+          leftoverAliasRows,
           completedRepoIds: completed,
           skippedRepoIds: blocked.map((b) => b.repoId),
           allowPartial,
@@ -407,6 +460,18 @@ export async function runMergeAliases(
     console.log(
       `    ${table.padEnd(30)} duplicatesDeleted ${c.duplicatesDeleted}, relabelled ${c.relabelled}, fieldsCopied ${c.fieldsCopied}`,
     );
+  const leftover = Object.entries(leftoverAliasRows).flatMap(([id, byTable]) =>
+    Object.entries(byTable)
+      .filter(([, n]) => n > 0)
+      .map(([table, n]) => `${id}/${table}=${n}`),
+  );
+  console.log(
+    `  Leftover alias rows (arrived after planning; re-run to pick up): ${leftover.length ? leftover.join(', ') : 'none'}`,
+  );
+  writeFileSync(
+    outPath,
+    JSON.stringify({ ...report, applied: totals, leftoverAliasRows }, null, 2),
+  );
   console.log(`  Audit log: ${AUDIT_ACTION}`);
   /* eslint-enable no-console */
 }

@@ -1,9 +1,34 @@
-import { AliasRow, planAliasMerge } from './repo-alias-merge';
+import {
+  AliasRow,
+  findRelabelCollisions,
+  planAliasMerge,
+} from './repo-alias-merge';
 
 const row = (id: string, repoFullName: string, key: string): AliasRow => ({
   id,
   repoFullName,
   key,
+});
+
+describe('findRelabelCollisions', () => {
+  it('returns relabel keys already taken under the canonical name by other ids', () => {
+    expect(
+      findRelabelCollisions(
+        ['7', '8', '9', '7'],
+        [
+          { id: 'o1', key: '9' },
+          { id: 'o2', key: '7' },
+          { id: 'o3', key: '5' },
+        ],
+      ),
+    ).toEqual(['7', '9']);
+  });
+
+  it('returns nothing when there is no overlap or no input', () => {
+    expect(findRelabelCollisions(['1'], [{ id: 'o', key: '2' }])).toEqual([]);
+    expect(findRelabelCollisions([], [{ id: 'o', key: '2' }])).toEqual([]);
+    expect(findRelabelCollisions(['1'], [])).toEqual([]);
+  });
 });
 
 describe('planAliasMerge', () => {

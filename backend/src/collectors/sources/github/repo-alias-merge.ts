@@ -18,6 +18,20 @@ export interface AliasPlan {
   duplicatePairs: { aliasId: string; canonicalId: string }[];
 }
 
+/**
+ * Relabelling puts a row under the canonical name, where the table's unique
+ * key is (tenantId, repoFullName, natural key) regardless of repoId. Returns
+ * the relabel keys that already exist under the canonical name on rows of a
+ * DIFFERENT (or NULL) repoId — those relabels would violate the unique key.
+ */
+export function findRelabelCollisions(
+  relabelKeys: string[],
+  canonicalRowsOtherIds: { id: string; key: string }[],
+): string[] {
+  const taken = new Set(canonicalRowsOtherIds.map((r) => r.key));
+  return [...new Set(relabelKeys)].filter((k) => taken.has(k)).sort();
+}
+
 export function planAliasMerge(
   rows: AliasRow[],
   canonicalName: string,
