@@ -57,6 +57,10 @@ model Connection {
   tenantId          String
   sourceSystem      String
   name              String
+  /// GitHub repository id (decimal string) — the repo's identity (ADR-0015).
+  /// `repoFullName` is a display label. Nullable until the A1 backfill runs;
+  /// NOT NULL from migration 20261128100000.
+  repoId       String?
   config            Json
   secretRef         String?
   webhookSecretRef  String?
@@ -109,6 +113,7 @@ model Connection {
   // query actually uses — see the migration for why a direction-less index
   // cannot serve this ORDER BY.
   @@index([sourceSystem, status, syncRequestedAt(sort: Desc), lastSyncAt])
+  @@index([tenantId, repoId])
   @@map("connections_connection")
 }
 
@@ -291,6 +296,10 @@ model GithubPushRange {
   runId            String
   connectionId     String
   repoFullName     String
+  /// GitHub repository id (decimal string) — the repo's identity (ADR-0015).
+  /// `repoFullName` is a display label. Nullable until the A1 backfill runs;
+  /// NOT NULL from migration 20261128100000.
+  repoId       String?
   ref              String
   baseSha          String?
   baseRef          String?
@@ -320,6 +329,7 @@ model GithubPushRange {
 
   @@index([tenantId, status])
   @@index([tenantId, createdAt])
+  @@index([tenantId, repoId])
   @@map("collectors_github_push_range")
 }
 
@@ -329,11 +339,16 @@ model GithubRefTip {
   id           String   @id
   tenantId     String
   repoFullName String
+  /// GitHub repository id (decimal string) — the repo's identity (ADR-0015).
+  /// `repoFullName` is a display label. Nullable until the A1 backfill runs;
+  /// NOT NULL from migration 20261128100000.
+  repoId       String?
   ref          String
   sha          String
   seenAt       DateTime
 
   @@unique([tenantId, repoFullName, ref])
+  @@index([tenantId, repoId, ref])
   @@map("collectors_github_ref_tip")
 }
 
@@ -599,6 +614,10 @@ model PullRequest {
   tenantId       String
   connectionId   String
   repoFullName   String // e.g. acme/payments
+  /// GitHub repository id (decimal string) — the repo's identity (ADR-0015).
+  /// `repoFullName` is a display label. Nullable until the A1 backfill runs;
+  /// NOT NULL from migration 20261128100000.
+  repoId       String?
   externalNumber String
   title          String
   branch         String
@@ -661,6 +680,7 @@ model PullRequest {
   @@index([tenantId, commitsFetchedAt])
   @@index([tenantId, commitShasFetchedAt])
   @@index([tenantId, headSha])
+  @@index([tenantId, repoId, externalNumber])
   @@map("code_pull_request")
 }
 
@@ -678,6 +698,10 @@ model PrReview {
   tenantId       String
   connectionId   String
   repoFullName   String
+  /// GitHub repository id (decimal string) — the repo's identity (ADR-0015).
+  /// `repoFullName` is a display label. Nullable until the A1 backfill runs;
+  /// NOT NULL from migration 20261128100000.
+  repoId       String?
   // Denormalized rather than a pull_request FK, matching how every other fact
   // in this schema addresses externals: source ids are VARCHAR, never re-minted.
   externalNumber String
@@ -710,6 +734,7 @@ model PrReview {
   @@index([tenantId, repoFullName, externalNumber])
   @@index([tenantId, reviewerLogin, submittedAt])
   @@index([tenantId, isBot])
+  @@index([tenantId, repoId, externalNumber])
   @@map("code_pr_review")
 }
 
@@ -718,6 +743,10 @@ model Commit {
   tenantId     String
   connectionId String
   repoFullName String
+  /// GitHub repository id (decimal string) — the repo's identity (ADR-0015).
+  /// `repoFullName` is a display label. Nullable until the A1 backfill runs;
+  /// NOT NULL from migration 20261128100000.
+  repoId       String?
   sha          String
   message      String
   authorLogin  String?
@@ -743,6 +772,7 @@ model Commit {
   // Commit reads resolve a developer to their git emails too (see
   // DeveloperIdentity), so the email is a query predicate, not just a fact.
   @@index([tenantId, authorEmail, committedAt])
+  @@index([tenantId, repoId, sha])
   @@map("code_commit")
 }
 
@@ -753,6 +783,10 @@ model CommitBranch {
   id           String   @id
   tenantId     String
   repoFullName String
+  /// GitHub repository id (decimal string) — the repo's identity (ADR-0015).
+  /// `repoFullName` is a display label. Nullable until the A1 backfill runs;
+  /// NOT NULL from migration 20261128100000.
+  repoId       String?
   branch       String
   sha          String
   /// The earliest time the audit route saw the commit on this branch.
@@ -761,6 +795,7 @@ model CommitBranch {
 
   @@unique([tenantId, repoFullName, branch, sha])
   @@index([tenantId, repoFullName, sha])
+  @@index([tenantId, repoId, branch, sha])
   @@map("code_commit_branch")
 }
 
