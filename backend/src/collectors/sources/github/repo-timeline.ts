@@ -116,6 +116,89 @@ export function rekeyFor(
 export const aliasKey = (newKey: string, oldRepoFullName: string): string =>
   `${newKey}#alias:${oldRepoFullName}`;
 
+/**
+ * The key for a name-keyed row whose canonical key was already taken by a
+ * LATER id-keyed row of the same name: collectors ran after the A2 deploy but
+ * before `--rekey`, and re-collected an event already stored under its name.
+ * The newer row keeps the canonical key; this older row is kept (never
+ * deleted) under a deterministic suffix.
+ */
+export const preA2Key = (newKey: string): string => `${newKey}#pre-a2`;
+
+/** Who holds a raw-event key while a re-key run is planned. */
+export interface KeyHolder {
+  id: string;
+  /** The repo label on the holder's envelope; null = unknown. */
+  name: string | null;
+  collectedAt: Date | null;
+  /** true = a name-keyed row claimed it earlier in THIS run; false = an id-keyed row already stored. */
+  claimedThisRun: boolean;
+}
+
+export type RekeyDecision =
+  | { kind: 'plain' | 'alias' | 'pre-a2'; key: string }
+  | {
+      kind: 'unresolved';
+      wantedKey: string;
+      heldBy?: KeyHolder;
+      reason: string;
+    };
+
+/**
+ * Where a name-keyed row goes when it is re-keyed onto `target`:
+ *  - nobody holds `target` -> the plain id key;
+ *  - another NAME of the same repo id holds it (prr / pas) -> `#alias:<name>`
+ *    (the holder keeps the canonical key, whichever row is older);
+ *  - an id-keyed row of the SAME name that is newer than this row holds it ->
+ *    `#pre-a2`;
+ *  - anything else (same name and older / claimed this run, unknown holder
+ *    name, or the fallback key itself taken) -> unresolved; nothing is written.
+ */
+export function planRekey(args: {
+  target: string;
+  row: { name: string; collectedAt: Date };
+  holders: Map<string, KeyHolder>;
+}): RekeyDecision {
+  const { target, row, holders } = args;
+  const holder = holders.get(target);
+  if (!holder) return { kind: 'plain', key: target };
+  const fallback = (kind: 'alias' | 'pre-a2', key: string): RekeyDecision => {
+    const taken = holders.get(key);
+    return taken
+      ? {
+          kind: 'unresolved',
+          wantedKey: key,
+          heldBy: taken,
+          reason: `${kind} key already held`,
+        }
+      : { kind, key };
+  };
+  if (holder.name === null) {
+    return {
+      kind: 'unresolved',
+      wantedKey: target,
+      heldBy: holder,
+      reason: 'holder has no repo name',
+    };
+  }
+  if (holder.name.toLowerCase() !== row.name.toLowerCase()) {
+    return fallback('alias', aliasKey(target, row.name));
+  }
+  if (
+    !holder.claimedThisRun &&
+    holder.collectedAt !== null &&
+    holder.collectedAt.getTime() > row.collectedAt.getTime()
+  ) {
+    return fallback('pre-a2', preA2Key(target));
+  }
+  return {
+    kind: 'unresolved',
+    wantedKey: target,
+    heldBy: holder,
+    reason: 'same name already holds the key',
+  };
+}
+
 /** The repo id the name pointed at `at`, or `legacy:{name}` when unresolvable. Never a guess. */
 export function generationAt(t: RepoTimeline, at: Date): string {
   if (t.generations.length === 0) return legacyRepoId(t.repoFullName);

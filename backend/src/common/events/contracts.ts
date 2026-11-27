@@ -124,7 +124,7 @@ export interface CodeCommitPayload {
 /**
  * A commit seen on a branch by the audit-log route (branch tracking,
  * 2026-10-19). One event per commit per branch, keyed
- * `github:{repo}:branch:{branch}:commit:{sha}`, so re-observing it is a no-op.
+ * `github:{repoId}:branch:{branch}:commit:{sha}`, so re-observing it is a no-op.
  * `observedAt` is when the route saw it there; the projector keeps the
  * earliest. Lineage for "which branches has this work been on", merged or not.
  */

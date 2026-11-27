@@ -262,7 +262,7 @@ export class GithubCollector extends BaseSourceCollector {
    * `push` webhook → one `code.commit.pushed` envelope per commit. GitHub push
    * payloads carry file lists but NOT per-commit LOC — additions/deletions stay
    * 0 until a per-commit detail call enriches them. Deterministic idempotency:
-   * repo+sha (matches backfilled commits, so webhook + poll converge).
+   * repoId+sha (matches backfilled commits, so webhook + poll converge).
    */
   private normalizePush(
     connection: Connection,
@@ -657,7 +657,7 @@ export class GithubCollector extends BaseSourceCollector {
    * a GraphQL cursor is opaque — so a mode change **restarts that entity's
    * walk** from the top instead. That is safe and cheap rather than
    * destructive: every envelope keys idempotently
-   * (`github:{repo}:commit:{sha}`, api/README.md §5), so a re-walk converges
+   * (`github:{repoId}:commit:{sha}`, api/README.md §5), so a re-walk converges
    * on the rows already stored instead of duplicating them.
    *
    * It is logged loudly because the one unacceptable outcome is for it to
@@ -1067,6 +1067,7 @@ export class GithubCollector extends BaseSourceCollector {
       pr.merged_at ?? pr.updated_at ?? pr.created_at,
       pr.user?.login,
       payload,
+      requireRepoId(connection, repoFullName),
     );
   }
 
@@ -1109,23 +1110,29 @@ export class GithubCollector extends BaseSourceCollector {
         // keyed on something invented.
         .filter((c) => Boolean(c.sha))
         .map((c) =>
-          this.commitEnvelope(connection, mode, repoFullName, {
+          this.commitEnvelope(
+            connection,
+            mode,
             repoFullName,
-            sha: c.sha,
-            message: c.message,
-            authorLogin: c.authorLogin,
-            authorName: c.authorName,
-            authorEmail: c.authorEmail,
-            // Falls back to collection time only if GitHub returned no date at
-            // all; `occurredAt` is required and a commit without one cannot be
-            // bucketed onto any day.
-            authoredAt: c.authoredAt ?? this.nowIso(),
-            committedAt: c.committedAt,
-            additions: c.additions,
-            deletions: c.deletions,
-            filesChanged: c.filesChanged,
-            parentCount: c.parentCount,
-          }),
+            {
+              repoFullName,
+              sha: c.sha,
+              message: c.message,
+              authorLogin: c.authorLogin,
+              authorName: c.authorName,
+              authorEmail: c.authorEmail,
+              // Falls back to collection time only if GitHub returned no date at
+              // all; `occurredAt` is required and a commit without one cannot be
+              // bucketed onto any day.
+              authoredAt: c.authoredAt ?? this.nowIso(),
+              committedAt: c.committedAt,
+              additions: c.additions,
+              deletions: c.deletions,
+              filesChanged: c.filesChanged,
+              parentCount: c.parentCount,
+            },
+            requireRepoId(connection, repoFullName),
+          ),
         )
     );
   }
@@ -1159,7 +1166,13 @@ export class GithubCollector extends BaseSourceCollector {
       filesChanged: detail?.filesChanged,
       parentCount: commitParentCount(commit) ?? detail?.parentCount,
     };
-    return this.commitEnvelope(connection, mode, repoFullName, payload);
+    return this.commitEnvelope(
+      connection,
+      mode,
+      repoFullName,
+      payload,
+      requireRepoId(connection, repoFullName),
+    );
   }
 
   private commitEnvelope(
@@ -1167,11 +1180,8 @@ export class GithubCollector extends BaseSourceCollector {
     mode: CollectionMode,
     repoFullName: string,
     payload: CodeCommitPayload,
-    repoId: string | undefined = connection.repoId ?? undefined,
+    repoId: string,
   ): CanonicalEnvelope {
-    if (!repoId) {
-      throw new Error(`commit envelope for ${repoFullName} has no repo id`);
-    }
     return buildCommitEnvelope({
       connectionId: connection.id,
       mode,
@@ -1191,11 +1201,8 @@ export class GithubCollector extends BaseSourceCollector {
     occurredAt: string,
     actorLogin: string | undefined,
     payload: CodePullRequestPayload,
-    repoId: string | undefined = connection.repoId ?? undefined,
+    repoId: string,
   ): CanonicalEnvelope {
-    if (!repoId) {
-      throw new Error(`PR envelope for ${repoFullName} has no repo id`);
-    }
     return {
       schemaVersion: '1.0',
       eventId: newId(),
@@ -1219,10 +1226,18 @@ export class GithubCollector extends BaseSourceCollector {
   }
 }
 
+/** The id the poll resolved for this pass; a poll envelope never exists without one. */
+function requireRepoId(connection: Connection, repoFullName: string): string {
+  if (!connection.repoId) {
+    throw new Error(`no repo id resolved for ${repoFullName}`);
+  }
+  return connection.repoId;
+}
+
 /**
  * The repository id a webhook delivery names (`repository.id`, a number), else
- * the connection's stored one. Never invented: absent both, the event carries
- * none and the projection leaves the row's id alone.
+ * the connection's stored one. Never invented: absent both, the caller drops the
+ * event with a warning (a code event without an id cannot be projected).
  */
 function webhookRepoId(
   body: { repository?: { id?: unknown } },

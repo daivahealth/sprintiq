@@ -4,8 +4,9 @@ import type { PrismaClient } from '@prisma/client';
 import { newId } from '../../src/common/id';
 import type { SecretsService } from '../../src/common/secrets/secrets.service';
 import {
+  KeyHolder,
   RepoTimeline,
-  aliasKey,
+  planRekey,
   rekeyFor,
 } from '../../src/collectors/sources/github/repo-timeline';
 import { loadConnections, loadNameEvidence } from './timelines';
@@ -17,13 +18,19 @@ import { loadConnections, loadNameEvidence } from './timelines';
  * event was collected. Only the `idempotencyKey` column changes — payloads are
  * never edited and raw events are NEVER deleted.
  *
- * A renamed repo's two names map to one id (prr / pas), so a re-keyed key can
- * land on a key another row holds. When that row carries a different NAME of
- * the same repo (an alias), the row being re-keyed gets
- * `<newKey>#alias:<oldRepoFullName>` — lineage kept, the canonical key left to
- * the other row. Any other collision (same name, or unknown) writes nothing for
- * that row and is reported as `unresolvedCollisions`; `--apply` then exits
- * non-zero after its audit row.
+ * A re-keyed key can land on a key another row already holds (decided by
+ * `planRekey`, src/collectors/sources/github/repo-timeline.ts):
+ *  - the holder carries a different NAME of the same repo id (a renamed repo,
+ *    prr / pas): the row being re-keyed gets `<newKey>#alias:<oldRepoFullName>`
+ *    and the holder keeps the canonical key, whichever row is older;
+ *  - the holder is a later id-keyed row of the SAME name (collectors ran after
+ *    the A2 deploy but before this script and re-collected the event): the row
+ *    being re-keyed gets `<newKey>#pre-a2`;
+ *  - anything else (same name and an older or same-run holder, a holder with no
+ *    name, or the suffixed key itself taken) writes nothing for that row and is
+ *    reported as `unresolvedCollisions`; `--apply` then exits non-zero after
+ *    its audit row.
+ * Raw events are never deleted.
  *
  * Same evidence rules as the backfill: an unread audit log, a failed lookup, a
  * missing token or a rate limit block the name, `--apply` refuses while any
@@ -38,8 +45,8 @@ const BATCH = 1000;
 /** Same shape as `rekeyFor`'s matcher; the name is read from the key itself. */
 const NAME_KEY_SQL = '^github:[^/:]+/[^:]+:(pr|commit|branch):';
 const NAME_KEY = /^github:([^/:]+\/[^:]+):(pr|commit|branch):/;
-/** Keys already on a repo id (no `/` before the first colon). */
-const ID_KEY_SQL = '^github:[^/:]+:(pr|commit|branch):';
+/** Keys already on a repo id, or on a `legacy:{name}` id (suffixed keys included). */
+const ID_KEY_SQL = '^github:(legacy:[^:]+|[^/:]+):(pr|commit|branch):';
 
 export interface RekeyOptions {
   prisma: PrismaClient;
@@ -62,6 +69,7 @@ interface Move {
   newKey: string;
   name: string;
   alias: boolean;
+  kind: 'plain' | 'alias' | 'pre-a2';
 }
 
 interface Unresolved {
@@ -125,19 +133,26 @@ export async function runRekey(opts: RekeyOptions): Promise<void> {
 
   // 3. Keys already on a repo id (the new code ingested them after deploy) —
   //    who holds each, and under which name.
-  const held = new Map<string, { id: string; name: string | null }>();
+  const held = new Map<string, KeyHolder>();
   const idKeyed = await prisma.$queryRawUnsafe<
-    { id: string; key: string; repo: string | null }[]
+    { id: string; key: string; repo: string | null; collectedAt: Date }[]
   >(
-    `SELECT id, "idempotencyKey" AS key, envelope->'externalRefs'->>'repo' AS repo
+    `SELECT id, "idempotencyKey" AS key, "collectedAt", envelope->'externalRefs'->>'repo' AS repo
        FROM collectors_raw_event
       WHERE "tenantId" = $1 AND "sourceSystem" = 'github' AND "idempotencyKey" ~ $2`,
     tenantId,
     ID_KEY_SQL,
   );
-  for (const r of idKeyed) held.set(r.key, { id: r.id, name: r.repo });
+  for (const r of idKeyed)
+    held.set(r.key, {
+      id: r.id,
+      name: r.repo,
+      collectedAt: r.collectedAt,
+      claimedThisRun: false,
+    });
 
-  // 4. Plan, oldest event first: the older row keeps the canonical key.
+  // 4. Plan, oldest event first, so among name-keyed rows the oldest claims a
+  //    key first (see `planRekey` for who gets the canonical key otherwise).
   const moves: Move[] = [];
   const unresolved: Unresolved[] = [];
   for (const r of rows) {
@@ -145,54 +160,36 @@ export async function runRekey(opts: RekeyOptions): Promise<void> {
     if (blockedNames.has(name)) continue;
     const target = rekeyFor(r.key, r.collectedAt, timelines);
     if (!target) continue;
-    const holder = held.get(target);
-    if (!holder) {
-      held.set(target, { id: r.id, name });
-      moves.push({
-        id: r.id,
-        oldKey: r.key,
-        newKey: target,
-        name,
-        alias: false,
-      });
-      continue;
-    }
-    if (holder.name !== null && !same(holder.name, name)) {
-      const alias = aliasKey(target, name);
-      const aliasHolder = held.get(alias);
-      if (!aliasHolder) {
-        held.set(alias, { id: r.id, name });
-        moves.push({
-          id: r.id,
-          oldKey: r.key,
-          newKey: alias,
-          name,
-          alias: true,
-        });
-        continue;
-      }
+    const d = planRekey({
+      target,
+      row: { name, collectedAt: r.collectedAt },
+      holders: held,
+    });
+    if (d.kind === 'unresolved') {
       unresolved.push({
         id: r.id,
         oldKey: r.key,
-        wantedKey: alias,
+        wantedKey: d.wantedKey,
         name,
-        heldBy: aliasHolder.id,
-        heldByName: aliasHolder.name,
-        reason: 'alias key already held',
+        heldBy: d.heldBy?.id ?? '',
+        heldByName: d.heldBy?.name ?? null,
+        reason: d.reason,
       });
       continue;
     }
-    unresolved.push({
+    held.set(d.key, {
+      id: r.id,
+      name,
+      collectedAt: r.collectedAt,
+      claimedThisRun: true,
+    });
+    moves.push({
       id: r.id,
       oldKey: r.key,
-      wantedKey: target,
+      newKey: d.key,
       name,
-      heldBy: holder.id,
-      heldByName: holder.name,
-      reason:
-        holder.name === null
-          ? 'holder has no repo name'
-          : 'same name already holds the key',
+      alias: d.kind === 'alias',
+      kind: d.kind,
     });
   }
 
@@ -224,11 +221,13 @@ export async function runRekey(opts: RekeyOptions): Promise<void> {
   for (const u of unresolved) bucket(u.name).unresolved++;
   const legacyRows = moves.filter((m) => m.newKey.startsWith('github:legacy:'));
   const aliasRows = moves.filter((m) => m.alias).length;
+  const preA2Rows = moves.filter((m) => m.kind === 'pre-a2').length;
   const skippedRows = blocked.reduce((s, b) => s + b.rows, 0);
   const totals = {
     nameBasedKeys: rows.length,
-    toRekey: moves.length - aliasRows,
+    toRekey: moves.length - aliasRows - preA2Rows,
     toRekeyAsAlias: aliasRows,
+    toRekeyAsPreA2: preA2Rows,
     legacyKeyed: legacyRows.length,
     unresolvedCollisions: unresolved.length,
     skippedBlockedRows: skippedRows,

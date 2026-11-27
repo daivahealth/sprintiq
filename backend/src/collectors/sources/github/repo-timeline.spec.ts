@@ -1,7 +1,9 @@
 import {
+  KeyHolder,
   aliasKey,
   buildTimeline,
   generationAt,
+  planRekey,
   rekeyFor,
 } from './repo-timeline';
 
@@ -163,5 +165,83 @@ describe('aliasKey', () => {
     expect(aliasKey('github:1271020243:commit:abc', 'athmahealth/prr')).toBe(
       'github:1271020243:commit:abc#alias:athmahealth/prr',
     );
+  });
+});
+
+describe('planRekey', () => {
+  const T = 'github:1271020243:commit:abc';
+  const old = new Date('2026-10-01T00:00:00Z');
+  const newer = new Date('2026-12-01T00:00:00Z');
+  const holder = (over: Partial<KeyHolder> = {}): KeyHolder => ({
+    id: 'h',
+    name: 'athmahealth/pas',
+    collectedAt: newer,
+    claimedThisRun: false,
+    ...over,
+  });
+  const plan = (
+    name: string,
+    holders: [string, KeyHolder][],
+    collectedAt = old,
+  ) =>
+    planRekey({
+      target: T,
+      row: { name, collectedAt },
+      holders: new Map(holders),
+    });
+
+  it('no collision gives the plain id key', () => {
+    expect(plan('athmahealth/pas', [])).toEqual({ kind: 'plain', key: T });
+  });
+
+  it('another name of the same repo id gets an alias key', () => {
+    expect(plan('athmahealth/prr', [[T, holder()]])).toEqual({
+      kind: 'alias',
+      key: `${T}#alias:athmahealth/prr`,
+    });
+  });
+
+  it('a newer id-keyed holder of the same name pushes the older row to #pre-a2', () => {
+    expect(plan('athmahealth/pas', [[T, holder()]])).toEqual({
+      kind: 'pre-a2',
+      key: `${T}#pre-a2`,
+    });
+  });
+
+  it('same name with an older holder is unresolved', () => {
+    const d = plan(
+      'athmahealth/pas',
+      [[T, holder({ collectedAt: old })]],
+      newer,
+    );
+    expect(d.kind).toBe('unresolved');
+  });
+
+  it('same name held by a row claimed in this run is unresolved', () => {
+    const d = plan('athmahealth/pas', [[T, holder({ claimedThisRun: true })]]);
+    expect(d.kind).toBe('unresolved');
+  });
+
+  it('a holder with no name is unresolved', () => {
+    const d = plan('athmahealth/pas', [[T, holder({ name: null })]]);
+    expect(d).toMatchObject({
+      kind: 'unresolved',
+      reason: 'holder has no repo name',
+    });
+  });
+
+  it('a taken #pre-a2 or alias key falls back to unresolved', () => {
+    expect(
+      plan('athmahealth/pas', [
+        [T, holder()],
+        [`${T}#pre-a2`, holder({ id: 'x' })],
+      ]).kind,
+    ).toBe('unresolved');
+    expect(
+      plan('athmahealth/prr', [
+        [T, holder()],
+        [`${T}#alias:athmahealth/prr`, holder({ id: 'x' })],
+      ]).kind,
+    ).toBe('unresolved');
   });
 });
