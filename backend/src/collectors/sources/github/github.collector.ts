@@ -1,9 +1,10 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Connection } from '@prisma/client';
 import {
   CodeCommitPayload,
   CodePullRequestPayload,
 } from '../../../common/events/contracts';
+import { AUDIT_SINK, AuditSink } from '../../../common/audit/audit-sink';
 import { EventTypes } from '../../../common/events/event-types';
 import { newId } from '../../../common/id';
 import { SecretsService } from '../../../common/secrets/secrets.service';
@@ -176,6 +177,7 @@ export class GithubCollector extends BaseSourceCollector {
     private readonly client: GithubSourceClient,
     private readonly connections: ConnectionsService,
     private readonly secrets: SecretsService,
+    @Optional() @Inject(AUDIT_SINK) private readonly audit?: AuditSink,
   ) {
     super();
   }
@@ -325,6 +327,53 @@ export class GithubCollector extends BaseSourceCollector {
         `No credential resolved for secret ref "${connection.secretRef ?? '(unset)'}" — set it in admin/configuration or as an environment variable.`,
       );
       return { envelopes: [], skipped: 'no-credential' };
+    }
+
+    // ADR-0015: the repository's GitHub id is its identity. Resolved every poll
+    // so a repo deleted and recreated under the same name is noticed.
+    const identity = await this.client.getRepoIdentity(repoFullName, token);
+    if (identity.failure === 'rate_limited') {
+      if (identity.resumeAt) {
+        await this.connections.setRateLimitState(connection.id, {
+          resetAt: identity.resumeAt.toISOString(),
+        });
+      }
+      return { envelopes: [], skipped: 'rate-limited' };
+    }
+    if (identity.failure || !identity.id) {
+      await this.connections.setSyncHealth(
+        connection.id,
+        'GitHub rejected a request. Common causes, in rough order: the query was too large or slow for GitHub to serve (large repos), a network interruption between here and GitHub, or token scope / repository access / a renamed repo. Check the collector log for this connection for the specific response.',
+      );
+      return { envelopes: [], failed: true };
+    }
+    const repoId = identity.id;
+    if (connection.repoId !== repoId) {
+      await this.connections.recordRepoGeneration(
+        connection.id,
+        repoId,
+        connection.repoId ?? null,
+      );
+      if (connection.repoId) {
+        this.logger.warn(
+          `[tenant ${connection.tenantId}] ${repoFullName}: repository id changed ${connection.repoId} → ${repoId} (deleted and recreated); walking the new repository from scratch`,
+        );
+        await this.audit?.record({
+          tenantId: connection.tenantId,
+          actorType: 'system',
+          action: 'collectors.github_repo.regenerated',
+          targetType: 'connection',
+          targetId: connection.id,
+          metadata: {
+            connectionId: connection.id,
+            repoFullName,
+            previousRepoId: connection.repoId,
+            repoId,
+          },
+        });
+        // The recursive pass sees a matching id, so it cannot re-enter here.
+        return this.poll({ ...connection, repoId, syncCursors: {} }, options);
+      }
     }
 
     const cursors: GithubSyncCursors = {

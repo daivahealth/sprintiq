@@ -18,6 +18,7 @@ function baseConnection(overrides: Partial<Connection> = {}): Connection {
     name: 'acme/payments',
     config: { repoFullName: 'acme/payments' },
     secretRef: 'GITHUB_TOKEN',
+    repoId: '1',
     webhookSecretRef: null,
     syncCursors: {},
     rateLimitState: {},
@@ -55,6 +56,15 @@ function pull(overrides: Partial<GithubPull>): GithubPull {
   };
 }
 
+function identity(overrides: Record<string, unknown> = {}) {
+  return {
+    id: '1',
+    fullName: 'acme/payments',
+    archived: false,
+    ...overrides,
+  };
+}
+
 function emptyCommitsPage(): GithubPage<GithubCommit> {
   return { items: [], hasNextPage: false };
 }
@@ -71,6 +81,7 @@ describe('GithubCollector.poll', () => {
       // persisted cursors were written by the *other* mode, so a mock without
       // it would look like a mode switch on every poll.
       mode: 'rest',
+      getRepoIdentity: jest.fn().mockResolvedValue(identity()),
       listPullRequestsPage: jest.fn(),
       listCommitsPage: jest.fn(),
       getCommitDetail: jest
@@ -1189,6 +1200,131 @@ describe('GithubCollector.poll', () => {
   });
 });
 
+describe('GithubCollector.poll — repo identity (ADR-0015)', () => {
+  let client: jest.Mocked<GithubClient>;
+  let connections: jest.Mocked<ConnectionsService>;
+  let audit: { record: jest.Mock };
+  let collector: GithubCollector;
+
+  beforeEach(() => {
+    client = {
+      mode: 'rest',
+      getRepoIdentity: jest.fn().mockResolvedValue(identity()),
+      listPullRequestsPage: jest
+        .fn()
+        .mockResolvedValue({ items: [], hasNextPage: false }),
+      listCommitsPage: jest.fn().mockResolvedValue(emptyCommitsPage()),
+    } as unknown as jest.Mocked<GithubClient>;
+    connections = {
+      setSyncCursors: jest.fn().mockResolvedValue(undefined),
+      setRateLimitState: jest.fn().mockResolvedValue(undefined),
+      setBackfillCompletedAt: jest.fn().mockResolvedValue(undefined),
+      updateConfig: jest.fn().mockResolvedValue(undefined),
+      setSyncHealth: jest.fn().mockResolvedValue(undefined),
+      recordRepoGeneration: jest.fn().mockResolvedValue(undefined),
+    } as unknown as jest.Mocked<ConnectionsService>;
+    audit = { record: jest.fn().mockResolvedValue(undefined) };
+    const secrets = {
+      resolve: jest.fn().mockResolvedValue('tok'),
+    } as unknown as jest.Mocked<SecretsService>;
+    collector = new GithubCollector(client, connections, secrets, audit);
+  });
+
+  it('stores the repo id the first time it is seen', async () => {
+    client.getRepoIdentity.mockResolvedValue(
+      identity({ id: '1446771523', fullName: 'athmahealth/cssd' }),
+    );
+
+    await collector.poll(baseConnection({ repoId: null }));
+
+    expect(connections.recordRepoGeneration).toHaveBeenCalledTimes(1);
+    expect(connections.recordRepoGeneration).toHaveBeenCalledWith(
+      'conn_1',
+      '1446771523',
+      null,
+    );
+    expect(audit.record).not.toHaveBeenCalled();
+    // First sighting keeps walking with the existing cursors.
+    expect(client.listPullRequestsPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('records a new generation and restarts the walk when the id changes', async () => {
+    client.getRepoIdentity.mockResolvedValue(identity({ id: '1446771523' }));
+    const connection = baseConnection({
+      repoId: '1359746320',
+      syncCursors: { prBackfillDone: true, prPage: 7 },
+    });
+
+    await collector.poll(connection);
+
+    expect(connections.recordRepoGeneration).toHaveBeenCalledTimes(1);
+    expect(connections.recordRepoGeneration).toHaveBeenCalledWith(
+      'conn_1',
+      '1446771523',
+      '1359746320',
+    );
+    // Walked from scratch: the PR backfill ran, not the incremental path,
+    // and from page 1.
+    expect(client.listPullRequestsPage).toHaveBeenCalledTimes(1);
+    expect(client.listPullRequestsPage.mock.calls[0][2].page).toBe(1);
+    // Resolved once per pass: the restart did not loop.
+    expect(client.getRepoIdentity).toHaveBeenCalledTimes(2);
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tenantId: 'tenant-a',
+        action: 'collectors.github_repo.regenerated',
+        targetId: 'conn_1',
+        metadata: {
+          connectionId: 'conn_1',
+          repoFullName: 'acme/payments',
+          previousRepoId: '1359746320',
+          repoId: '1446771523',
+        },
+      }),
+    );
+  });
+
+  it('changes nothing when the id matches', async () => {
+    client.getRepoIdentity.mockResolvedValue(identity({ id: '1446771523' }));
+
+    await collector.poll(baseConnection({ repoId: '1446771523' }));
+
+    expect(connections.recordRepoGeneration).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+    expect(client.getRepoIdentity).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps today's failure behaviour on 404 (lifecycle is Plan B)", async () => {
+    client.getRepoIdentity.mockResolvedValue({ failure: 'not_found' });
+
+    const result = await collector.poll(baseConnection());
+
+    expect(result).toEqual({ envelopes: [], failed: true });
+    expect(connections.setSyncHealth).toHaveBeenCalledWith(
+      'conn_1',
+      expect.stringContaining('GitHub rejected a request'),
+    );
+    expect(connections.recordRepoGeneration).not.toHaveBeenCalled();
+    expect(client.listPullRequestsPage).not.toHaveBeenCalled();
+  });
+
+  it('reports a rate-limited identity call as skipped and persists the cooldown', async () => {
+    const resumeAt = new Date(Date.now() + 60_000);
+    client.getRepoIdentity.mockResolvedValue({
+      failure: 'rate_limited',
+      resumeAt,
+    });
+
+    const result = await collector.poll(baseConnection());
+
+    expect(result).toEqual({ envelopes: [], skipped: 'rate-limited' });
+    expect(connections.setRateLimitState).toHaveBeenCalledWith('conn_1', {
+      resetAt: resumeAt.toISOString(),
+    });
+    expect(client.listPullRequestsPage).not.toHaveBeenCalled();
+  });
+});
+
 describe('GithubCollector.normalizeWebhook (push)', () => {
   const client = {
     searchIssues: jest.fn(),
@@ -1242,6 +1378,7 @@ describe('GithubCollector.poll — collection mode changes', () => {
   function clientFor(mode: 'rest' | 'graphql') {
     return {
       mode,
+      getRepoIdentity: jest.fn().mockResolvedValue(identity()),
       listPullRequestsPage: jest.fn().mockResolvedValue({
         items: [],
         hasNextPage: false,

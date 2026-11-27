@@ -120,6 +120,19 @@ export interface GithubDefaultBranch {
   resumeAt?: Date;
 }
 
+/**
+ * The repository's GitHub id (ADR-0015), as a decimal string. `failure` set
+ * means the identity could not be read; `id` is then absent.
+ */
+export interface GithubRepoIdentity {
+  id?: string;
+  fullName?: string;
+  archived?: boolean;
+  failure?: GithubCallFailure;
+  rateLimit?: GithubRateLimit;
+  resumeAt?: Date;
+}
+
 export interface GithubCompareCommit {
   sha: string;
   message: string;
@@ -818,6 +831,34 @@ export class GithubClient implements GithubSourceClient {
       }
     }
     return { tips, rateLimit: this.readRateLimit(res.response) };
+  }
+
+  /** `GET /repos/{repo}` — the repo's GitHub id (ADR-0015). One core request per poll. */
+  async getRepoIdentity(
+    repoFullName: string,
+    token: string,
+  ): Promise<GithubRepoIdentity> {
+    let res: Awaited<ReturnType<GithubClient['restGet']>>;
+    try {
+      res = await this.restGet(`${this.baseUrl}/repos/${repoFullName}`, token);
+    } catch (err) {
+      this.logger.warn(
+        `GitHub repo identity request did not complete: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return { failure: 'failed' };
+    }
+    if ('failure' in res) return res;
+    const body = (await res.response.json()) as {
+      id?: number;
+      full_name?: string;
+      archived?: boolean;
+    };
+    return {
+      id: body.id != null ? String(body.id) : undefined,
+      fullName: body.full_name ?? repoFullName,
+      archived: body.archived === true,
+      rateLimit: this.readRateLimit(res.response),
+    };
   }
 
   async getDefaultBranch(

@@ -780,6 +780,31 @@ export class ConnectionsService {
    * `/rebackfill`, and a Configuration save that changes the repo, site,
    * project or window (`ConfigurationsService.syncConnection`).
    */
+  /**
+   * The connection's repo id changed: GitHub now serves a different repository
+   * under this name (deleted and recreated). The new repo shares nothing with
+   * the old one, so its walk starts from scratch; the old repo's rows keep the
+   * old id (ADR-0015).
+   */
+  async recordRepoGeneration(
+    connectionId: string,
+    repoId: string,
+    previousRepoId: string | null,
+  ): Promise<void> {
+    if (previousRepoId === null) {
+      await this.prisma.connection.updateMany({
+        where: { id: connectionId, repoId: null },
+        data: { repoId },
+      });
+      return;
+    }
+    await this.prisma.connection.update({
+      where: { id: connectionId },
+      data: { repoId },
+    });
+    await this.clearSyncProgress(connectionId);
+  }
+
   async clearSyncProgress(id: string): Promise<void> {
     await this.prisma.connection.update({
       where: { id },

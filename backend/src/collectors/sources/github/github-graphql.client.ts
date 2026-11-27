@@ -10,6 +10,7 @@ import {
   GithubPullReviews,
   GithubRateLimit,
   GithubRepo,
+  GithubRepoIdentity,
   GithubReview,
   GithubReviewComments,
   isBotAccount,
@@ -634,6 +635,45 @@ export class GithubGraphqlClient implements GithubSourceClient {
    * reads `parents.totalCount` inline. A SHA missing from the result (deleted,
    * or not a commit) is simply absent from the map; the caller leaves it null.
    */
+  async getRepoIdentity(
+    repoFullName: string,
+    token: string,
+  ): Promise<GithubRepoIdentity> {
+    const [owner, name] = this.splitRepo(repoFullName);
+    if (!token || !owner || !name) {
+      return { failure: 'forbidden' };
+    }
+    const query = `
+query RepoIdentity($owner: String!, $name: String!) {
+  rateLimit { cost remaining resetAt }
+  repository(owner: $owner, name: $name) { databaseId nameWithOwner isArchived }
+}`;
+    const result = await this.post<RepoIdentityQuery>(token, query, {
+      owner,
+      name,
+    });
+    const repo = result.data?.repository;
+    if (repo?.databaseId != null) {
+      return {
+        id: String(repo.databaseId),
+        fullName: repo.nameWithOwner ?? repoFullName,
+        archived: repo.isArchived === true,
+        rateLimit: result.rateLimit,
+      };
+    }
+    if (result.rateLimitedUntil) {
+      return {
+        failure: 'rate_limited',
+        resumeAt: result.rateLimitedUntil,
+        rateLimit: result.rateLimit,
+      };
+    }
+    if (result.failed || result.tooComplex) {
+      return { failure: 'failed', rateLimit: result.rateLimit };
+    }
+    return { failure: 'not_found', rateLimit: result.rateLimit };
+  }
+
   async getCommitParentCounts(
     repoFullName: string,
     token: string,
@@ -1404,6 +1444,14 @@ interface RepoNode {
   nameWithOwner: string;
   isArchived?: boolean;
   isDisabled?: boolean;
+}
+
+interface RepoIdentityQuery {
+  repository?: {
+    databaseId?: number | null;
+    nameWithOwner?: string;
+    isArchived?: boolean;
+  } | null;
 }
 
 interface PullsQuery {
