@@ -4,6 +4,7 @@ import { CodePullRequestPayload } from '../common/events/contracts';
 import { CODE_PR_EVENT_TYPES } from '../common/events/event-types';
 import { DomainEvent } from '../common/events/domain-event';
 import { EventBus } from '../common/events/event-bus';
+import { parsePrRef } from '../common/github-repo-ref';
 import { newId } from '../common/id';
 import { PrismaService } from '../database/prisma.service';
 import { PlanningService } from '../modules/planning/planning.service';
@@ -251,23 +252,37 @@ export class CorrelationService implements OnModuleInit {
     let stillOrphaned = 0;
 
     for (const orphan of orphans) {
-      const sep = orphan.nodeRef.lastIndexOf('#');
-      if (sep === -1) {
+      const ref = parsePrRef(orphan.nodeRef);
+      if (!ref) {
         stillOrphaned++;
         continue;
       }
-      const repoFullName = orphan.nodeRef.slice(0, sep);
-      const externalNumber = orphan.nodeRef.slice(sep + 1);
-
-      const pr = await this.prisma.pullRequest.findUnique({
-        where: {
-          tenantId_repoFullName_externalNumber: {
-            tenantId,
-            repoFullName,
-            externalNumber,
-          },
-        },
-      });
+      // TRANSITIONAL (ADR-0015): stored orphan refs are re-keyed from
+      // `{repoFullName}#{n}` to `{repoId}#{n}` by the A2 backfill. Until that
+      // has run for a row, a repo id containing '/' is a legacy NAME ref
+      // (a real repo id is numeric, and `legacy:{name}` ids are real PR keys),
+      // so it is looked up by name — newest PR wins, since the same name can
+      // belong to a deleted and a recreated repo.
+      const isNameRef =
+        ref.repoId.includes('/') && !ref.repoId.startsWith('legacy:');
+      const pr = isNameRef
+        ? await this.prisma.pullRequest.findFirst({
+            where: {
+              tenantId,
+              repoFullName: ref.repoId,
+              externalNumber: ref.externalNumber,
+            },
+            orderBy: { openedAt: 'desc' },
+          })
+        : await this.prisma.pullRequest.findUnique({
+            where: {
+              tenantId_repoId_externalNumber: {
+                tenantId,
+                repoId: ref.repoId,
+                externalNumber: ref.externalNumber,
+              },
+            },
+          });
       if (!pr) {
         stillOrphaned++;
         continue;

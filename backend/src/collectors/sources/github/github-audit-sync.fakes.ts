@@ -141,7 +141,7 @@ export function fakePrisma() {
     ),
     githubAuditRun: table(calls, [], (w) => w),
     githubPushRange: table(calls, [], (w) => w),
-    githubRefTip: table(calls, [], (w) => w.tenantId_repoFullName_ref ?? w),
+    githubRefTip: table(calls, [], (w) => w.tenantId_repoId_ref ?? w),
     rawEvent: {
       findUnique: jest.fn(async ({ where }: Row) => {
         const { tenantId, idempotencyKey } = where.tenantId_idempotencyKey;

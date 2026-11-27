@@ -55,6 +55,20 @@ export interface CommitFilters {
  * upserts PR facts; exposes reads for metrics. PR timestamps drive PR/review
  * metrics (docs/features/METRICS.md).
  */
+/**
+ * Every GitHub code event must carry the repository id (ADR-0015): it is the
+ * identity of the row, `repoFullName` only a label. A missing id is a
+ * producer bug, so it is rejected loudly rather than keyed on the name.
+ */
+function requireRepoId(p: { repoId?: string; repoFullName: string }): string {
+  if (!p.repoId) {
+    throw new Error(
+      `code event without repoId (${p.repoFullName}) — every GitHub code event must carry it (ADR-0015)`,
+    );
+  }
+  return p.repoId;
+}
+
 @Injectable()
 export class CodeService implements OnModuleInit {
   private readonly logger = new Logger(CodeService.name);
@@ -102,31 +116,25 @@ export class CodeService implements OnModuleInit {
     event: DomainEvent<CodeCommitBranchObservedPayload>,
   ): Promise<void> {
     const p = event.payload;
+    const repoId = requireRepoId(p);
     const seenAt = new Date(p.observedAt);
     const key = {
       tenantId: event.tenantId,
-      repoFullName: p.repoFullName,
+      repoId,
       branch: p.branch,
       sha: p.sha,
     };
     await this.prisma.commitBranch.upsert({
-      where: { tenantId_repoFullName_branch_sha: key },
+      where: { tenantId_repoId_branch_sha: key },
       create: {
         id: newId(),
         ...key,
-        repoId: p.repoId ?? null,
+        repoFullName: p.repoFullName,
         firstSeenAt: seenAt,
       },
-      update: {},
+      // A rename relabels the row; identity is the repo id.
+      update: { repoFullName: p.repoFullName },
     });
-    if (p.repoId) {
-      // Fill-only: a row written before the repo id was known gets it; a set
-      // value is never replaced.
-      await this.prisma.commitBranch.updateMany({
-        where: { ...key, repoId: null },
-        data: { repoId: p.repoId },
-      });
-    }
     await this.prisma.commitBranch.updateMany({
       where: { ...key, firstSeenAt: { gt: seenAt } },
       data: { firstSeenAt: seenAt },
@@ -137,7 +145,9 @@ export class CodeService implements OnModuleInit {
     event: DomainEvent<CodeCommitPayload>,
   ): Promise<void> {
     const c = event.payload;
+    const repoId = requireRepoId(c);
     const fields = {
+      repoFullName: c.repoFullName,
       connectionId: event.connectionId ?? '',
       message: c.message,
       authorLogin: c.authorLogin ?? null,
@@ -155,33 +165,21 @@ export class CodeService implements OnModuleInit {
     };
     await this.prisma.commit.upsert({
       where: {
-        tenantId_repoFullName_sha: {
+        tenantId_repoId_sha: {
           tenantId: event.tenantId,
-          repoFullName: c.repoFullName,
+          repoId,
           sha: c.sha,
         },
       },
       create: {
         id: newId(),
         tenantId: event.tenantId,
-        repoFullName: c.repoFullName,
+        repoId,
         sha: c.sha,
-        repoId: c.repoId ?? null,
         ...fields,
       },
       update: fields,
     });
-    if (c.repoId) {
-      await this.prisma.commit.updateMany({
-        where: {
-          tenantId: event.tenantId,
-          repoFullName: c.repoFullName,
-          sha: c.sha,
-          repoId: null,
-        },
-        data: { repoId: c.repoId },
-      });
-    }
     this.logger.debug(`upserted commit ${c.repoFullName}@${c.sha.slice(0, 7)}`);
   }
 
@@ -189,7 +187,9 @@ export class CodeService implements OnModuleInit {
     event: DomainEvent<CodePullRequestPayload>,
   ): Promise<void> {
     const p = event.payload;
+    const repoId = requireRepoId(p);
     const fields = {
+      repoFullName: p.repoFullName,
       connectionId: event.connectionId ?? '',
       title: p.title,
       branch: p.branch,
@@ -236,18 +236,17 @@ export class CodeService implements OnModuleInit {
 
     await this.prisma.pullRequest.upsert({
       where: {
-        tenantId_repoFullName_externalNumber: {
+        tenantId_repoId_externalNumber: {
           tenantId: event.tenantId,
-          repoFullName: p.repoFullName,
+          repoId,
           externalNumber: p.externalNumber,
         },
       },
       create: {
         id: newId(),
         tenantId: event.tenantId,
-        repoFullName: p.repoFullName,
+        repoId,
         externalNumber: p.externalNumber,
-        repoId: p.repoId ?? null,
         commitMessages: commitMessages ?? [],
         ...fields,
         ...reviewFields,
@@ -260,18 +259,6 @@ export class CodeService implements OnModuleInit {
         ...(commitMessages ? { commitMessages } : {}),
       },
     });
-
-    if (p.repoId) {
-      await this.prisma.pullRequest.updateMany({
-        where: {
-          tenantId: event.tenantId,
-          repoFullName: p.repoFullName,
-          externalNumber: p.externalNumber,
-          repoId: null,
-        },
-        data: { repoId: p.repoId },
-      });
-    }
 
     await this.recordReviews(event, p);
 
@@ -298,13 +285,14 @@ export class CodeService implements OnModuleInit {
     if (!p.reviews?.length) {
       return;
     }
+    const repoId = requireRepoId(p);
     await this.prisma.prReview.createMany({
       data: p.reviews.map((r) => ({
         id: newId(),
         tenantId: event.tenantId,
         connectionId: event.connectionId ?? '',
         repoFullName: p.repoFullName,
-        repoId: p.repoId ?? null,
+        repoId,
         externalNumber: p.externalNumber,
         externalId: r.externalId,
         reviewerLogin: r.reviewerLogin ?? null,

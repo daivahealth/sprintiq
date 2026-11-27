@@ -35,7 +35,7 @@ function setup() {
   };
   const client = {
     listHeadRefs: jest.fn(),
-    getDefaultBranch: jest.fn().mockResolvedValue({ name: 'master' }),
+    getDefaultBranch: jest.fn().mockResolvedValue({ id: '1001', name: 'master' }),
     compareAll: jest.fn(),
     listBranchCommits: jest.fn(),
     getCommitDetail: jest.fn().mockResolvedValue({

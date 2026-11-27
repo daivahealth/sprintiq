@@ -53,25 +53,25 @@ model User {
 // ---------------------------------------------------------------------------
 
 model Connection {
-  id                String    @id
-  tenantId          String
-  sourceSystem      String
-  name              String
+  id                  String    @id
+  tenantId            String
+  sourceSystem        String
+  name                String
   /// GitHub repository id (decimal string) — the repo's identity (ADR-0015).
-  /// `repoFullName` is a display label. Nullable until the A1 backfill runs;
-  /// NOT NULL from migration 20261128100000.
-  repoId       String?
-  config            Json
-  secretRef         String?
-  webhookSecretRef  String?
-  syncCursors       Json
-  rateLimitState    Json
-  status            String    @default("pending")
+  /// `repoFullName` is a display label. Stays nullable: a connection exists
+  /// before its first poll resolves the id (ADR-0015).
+  repoId              String?
+  config              Json
+  secretRef           String?
+  webhookSecretRef    String?
+  syncCursors         Json
+  rateLimitState      Json
+  status              String    @default("pending")
   // When this connection last *reached* its source. NOT a completeness measure:
   // a connection can talk to GitHub successfully every 5 minutes while still
   // being 80 pages behind in its backfill. Use collectedThroughAt for "is
   // today's data in?" — see METRICS.md §9 data_freshness.
-  lastSyncAt        DateTime?
+  lastSyncAt          DateTime?
   // The two ends of what this connection has actually collected. Together they
   // answer "is the range this board is showing complete?", which one watermark
   // alone cannot: a board showing the last 7 days over a complete last 7 days
@@ -87,14 +87,14 @@ model Connection {
   // (ORDER BY updated ASC), so collectedBackTo is the floor at once and
   // collectedThroughAt climbs. Derived from each collector's own cursors,
   // which only it can interpret.
-  collectedThroughAt DateTime?
-  collectedBackTo    DateTime?
+  collectedThroughAt  DateTime?
+  collectedBackTo     DateTime?
   // Set by an admin "sync now" and cleared the moment the connection actually
   // syncs. A pending flag, not a timestamp comparison: a connection carrying one
   // is due regardless of its interval AND sorts to the head of the sweep, so on
   // a 195-connection tenant "sync now" means next rather than eventually.
-  syncRequestedAt   DateTime?
-  syncLagSeconds    Int       @default(0)
+  syncRequestedAt     DateTime?
+  syncLagSeconds      Int       @default(0)
   // Set once, the first tick the historical backfill (all entity types) fully completes.
   backfillCompletedAt DateTime?
   // Health of the most recent sync pass. A pass that reached the source but was
@@ -102,10 +102,10 @@ model Connection {
   // zero events, which is indistinguishable from "nothing changed" — so without
   // this a broken connection reports a successful sync and shows as healthy
   // indefinitely. Cleared on the next clean pass.
-  lastError         String?
-  lastErrorAt       DateTime?
-  createdAt         DateTime  @default(now())
-  updatedAt         DateTime  @updatedAt
+  lastError           String?
+  lastErrorAt         DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
 
   @@index([tenantId, sourceSystem])
   // The sweep's query: filter on sourceSystem+status, then order
@@ -291,29 +291,28 @@ model GithubAuditRun {
 /// durable retry queue for it. `auditDocumentIds` ties it to the pushes that
 /// prompted it — per repo and run, because audit events carry no ref (F2).
 model GithubPushRange {
-  id               String   @id
-  tenantId         String
-  runId            String
-  connectionId     String
-  repoFullName     String
+  id                String    @id
+  tenantId          String
+  runId             String
+  connectionId      String
+  repoFullName      String
   /// GitHub repository id (decimal string) — the repo's identity (ADR-0015).
-  /// `repoFullName` is a display label. Nullable until the A1 backfill runs;
-  /// NOT NULL from migration 20261128100000.
-  repoId       String?
-  ref              String
-  baseSha          String?
-  baseRef          String?
-  headSha          String?
-  kind             String // moved | new_ref | deleted
-  auditDocumentIds Json
-  status           String   @default("pending") // pending | shadowed | done | failed | dismissed
-  attempts         Int      @default(0)
-  commitsFound     Int      @default(0)
-  alreadyPresent   Int      @default(0)
-  ingested         Int      @default(0)
-  truncated        Boolean  @default(false)
+  /// `repoFullName` is a display label, relabelled on rename.
+  repoId            String
+  ref               String
+  baseSha           String?
+  baseRef           String?
+  headSha           String?
+  kind              String // moved | new_ref | deleted
+  auditDocumentIds  Json
+  status            String    @default("pending") // pending | shadowed | done | failed | dismissed
+  attempts          Int       @default(0)
+  commitsFound      Int       @default(0)
+  alreadyPresent    Int       @default(0)
+  ingested          Int       @default(0)
+  truncated         Boolean   @default(false)
   /// When the last failed attempt ran — the retry backoff is measured from it.
-  lastAttemptAt    DateTime?
+  lastAttemptAt     DateTime?
   /// An admin's decision that this range will never complete and must stop
   /// holding back the digest (status `dismissed`). Who and why are kept,
   /// because a dismissed range is a gap someone chose to accept.
@@ -322,10 +321,10 @@ model GithubPushRange {
   dismissedReason   String?
   /// Per-commit evidence for the commits processed so far:
   /// [{ sha, outcome: ingested | alreadyPresent | wouldIngest }].
-  commitOutcomes   Json?
-  lastError        String?
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  commitOutcomes    Json?
+  lastError         String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 
   @@index([tenantId, status])
   @@index([tenantId, createdAt])
@@ -340,15 +339,14 @@ model GithubRefTip {
   tenantId     String
   repoFullName String
   /// GitHub repository id (decimal string) — the repo's identity (ADR-0015).
-  /// `repoFullName` is a display label. Nullable until the A1 backfill runs;
-  /// NOT NULL from migration 20261128100000.
-  repoId       String?
+  /// `repoFullName` is a display label, relabelled on rename.
+  repoId       String
   ref          String
   sha          String
   seenAt       DateTime
 
-  @@unique([tenantId, repoFullName, ref])
-  @@index([tenantId, repoId, ref])
+  @@unique([tenantId, repoId, ref])
+  @@index([tenantId, repoFullName])
   @@map("collectors_github_ref_tip")
 }
 
@@ -376,35 +374,35 @@ model AuditLog {
 // ---------------------------------------------------------------------------
 
 model Story {
-  id               String    @id
-  tenantId         String
-  connectionId     String
-  externalKey      String // e.g. PAY-2231
-  projectKey       String
+  id                  String    @id
+  tenantId            String
+  connectionId        String
+  externalKey         String // e.g. PAY-2231
+  projectKey          String
   // story | bug | task | spike | subtask | epic — epics and subtasks are rows
   // in this table so every work-item granularity is queryable (detailing).
-  type             String    @default("story")
-  status           String
+  type                String    @default("story")
+  status              String
   // Workflow-independent bucket for `status` (Jira's statusCategory key):
   // "new" | "indeterminate" | "done". Status NAMES are per-project and
   // unbounded ("READY FOR ESTIMATION", "ACCEPTED IN UAT", …), so flow metrics
   // classify on this instead of trying to enumerate names per tenant.
-  statusCategory   String?
-  storyPoints      Int?
-  title            String
+  statusCategory      String?
+  storyPoints         Int?
+  title               String
   // Hierarchy + planning attribution (the "detailing" dimensions):
-  epicKey          String? // external key of the parent epic (type='epic' row)
-  parentKey        String? // parent story external key (for subtasks)
-  sprintExternalId String? // Sprint.externalId this item is committed to
-  releases         String[]  @default([]) // Jira fixVersion names
+  epicKey             String? // external key of the parent epic (type='epic' row)
+  parentKey           String? // parent story external key (for subtasks)
+  sprintExternalId    String? // Sprint.externalId this item is committed to
+  releases            String[]  @default([]) // Jira fixVersion names
   /// Jira's `versions` — Affects Version/s, i.e. where the defect was FOUND.
   /// Distinct from `releases` (fixVersions), which is where it will be fixed.
   /// "Bugs logged against RC1" is this field; using fixVersions would answer a
   /// different question while looking like this one. Empty on items collected
   /// before this field was requested, until they are re-walked.
-  affectsReleases  String[]  @default([])
-  assigneeLogin    String?
-  assigneeName     String?
+  affectsReleases     String[]  @default([])
+  assigneeLogin       String?
+  assigneeName        String?
   /// The assignee's Atlassian account email, when Jira discloses it.
   ///
   /// The strong rung of the Jira↔GitHub identity bridge (DATA-MODEL.md §3.1):
@@ -417,16 +415,16 @@ model Story {
   /// visibility permits it (Atlassian's post-2019 GDPR default is to hide it).
   /// Null therefore means "Jira would not tell us", never "this person has no
   /// email" — matching falls back to the name rungs, exactly as before.
-  assigneeEmail    String?
-  priority         String?
+  assigneeEmail       String?
+  priority            String?
   // When the item was created in JIRA — distinct from `createdAt` below, which
   // is when this row was inserted (i.e. the backfill's run date). lead_time
   // (METRICS.md) is `resolvedAt - sourceCreatedAt`; measuring it from
   // `createdAt` reports the age of our database, not the age of the work.
   // Null for items collected before this field was requested from Jira, until
   // they are re-walked — such items are excluded from lead time, not guessed.
-  sourceCreatedAt  DateTime?
-  resolvedAt       DateTime?
+  sourceCreatedAt     DateTime?
+  resolvedAt          DateTime?
   /// Who created the item in Jira (`fields.creator`) — the account reference
   /// (accountId on Cloud) and display name. Immutable at the source, unlike
   /// `reporter`, which anyone can edit and which is often set on someone
@@ -434,16 +432,16 @@ model Story {
   /// attribute subtask creation. Null on items collected before the field was
   /// requested, until `JiraWorklogReconcilerService` fills it — disclosed as
   /// "no recorded creator", never counted as anyone's zero.
-  creatorLogin     String?
-  creatorName      String?
+  creatorLogin        String?
+  creatorName         String?
   /// When this item's worklogs were last collected as a COMPLETE set (a
   /// `planning.issue.worklogs` event with `complete: true`). Null means
   /// "never collected", not "no worklogs" — the Efforts page discloses how
   /// many sprint items are still null so an empty cell is never read as "no
   /// effort logged" when it really means "not collected yet".
   worklogsCollectedAt DateTime?
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
 
   @@unique([tenantId, externalKey])
   @@index([tenantId, projectKey])
@@ -500,7 +498,7 @@ model IssueStatusHistory {
 // what the Efforts page buckets by (IST). It can be back-dated, so a past day's
 // figure changes when someone backfills — disclosed in the page's rule.
 model JiraWorklog {
-  id               String   @id
+  id               String    @id
   tenantId         String
   connectionId     String
   externalKey      String // issue key, e.g. PAY-2231
@@ -514,8 +512,8 @@ model JiraWorklog {
   sourceUpdatedAt  DateTime?
   // Lineage: the raw event this row was last written from (BC-16).
   rawEventId       String?
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
   @@unique([tenantId, connectionId, sourceWorklogId])
   @@index([tenantId, externalKey])
@@ -575,21 +573,21 @@ model Sprint {
 }
 
 model Release {
-  id           String    @id
-  tenantId     String
-  connectionId String
-  name         String // Jira fixVersion name
-  projectKey   String
+  id                 String    @id
+  tenantId           String
+  connectionId       String
+  name               String // Jira fixVersion name
+  projectKey         String
   /// Jira version id. Null for a release first seen as a bare fixVersion name
   /// on an issue; filled in when the version event arrives.
-  externalId   String?
-  released     Boolean   @default(false)
+  externalId         String?
+  released           Boolean   @default(false)
   /// Jira's `startDate`.
-  startAt      DateTime?
+  startAt            DateTime?
   /// Jira's `releaseDate`: "expected to finish" while unreleased, and the day
   /// it shipped once `released` is true — Jira reuses one field for both.
-  releaseDate  DateTime?
-  archived     Boolean   @default(false)
+  releaseDate        DateTime?
+  archived           Boolean   @default(false)
   /// The date this release was PLANNED for — user input, because Jira
   /// overwrites `releaseDate` on release and destroys the plan. Null means
   /// nobody has recorded one, and lateness is then not computed at all.
@@ -597,8 +595,8 @@ model Release {
   /// Who recorded the planned date. A human judgement carries a name.
   plannedSetByUserId String?
   plannedSetAt       DateTime?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
 
   @@unique([tenantId, projectKey, name])
   @@index([tenantId, projectKey])
@@ -610,59 +608,58 @@ model Release {
 // ---------------------------------------------------------------------------
 
 model PullRequest {
-  id             String    @id
-  tenantId       String
-  connectionId   String
-  repoFullName   String // e.g. acme/payments
+  id                  String    @id
+  tenantId            String
+  connectionId        String
+  repoFullName        String // e.g. acme/payments
   /// GitHub repository id (decimal string) — the repo's identity (ADR-0015).
-  /// `repoFullName` is a display label. Nullable until the A1 backfill runs;
-  /// NOT NULL from migration 20261128100000.
-  repoId       String?
-  externalNumber String
-  title          String
-  branch         String
+  /// `repoFullName` is a display label, relabelled on rename.
+  repoId              String
+  externalNumber      String
+  title               String
+  branch              String
   // The head commit's sha — the completeness check for commit collection. A
   // merged PR whose headSha has no `code_commit` row is a commit we never
   // collected, which is the only signal independent of the collector's own
   // cursors (api/README.md §12 #51). Nullable: PRs collected before this
   // existed carry no value, and that must read as "unknown", not "complete".
-  headSha        String?
-  baseBranch     String?
-  state          String // open | merged | closed
-  authorLogin    String?
-  additions      Int       @default(0)
-  deletions      Int       @default(0)
-  changedFiles   Int       @default(0)
-  commitMessages String[]  @default([])
-  openedAt       DateTime?
+  headSha             String?
+  baseBranch          String?
+  state               String // open | merged | closed
+  authorLogin         String?
+  additions           Int       @default(0)
+  deletions           Int       @default(0)
+  changedFiles        Int       @default(0)
+  commitMessages      String[]  @default([])
+  openedAt            DateTime?
   // Derived from the review timeline at collection time: first review of any
   // kind, and the first APPROVED. Both drive the pr_cycle_time sub-phases
   // (METRICS.md §2), which are the part that makes a slow PR actionable.
-  firstReviewAt  DateTime?
-  approvedAt     DateTime?
-  mergedAt       DateTime?
+  firstReviewAt       DateTime?
+  approvedAt          DateTime?
+  mergedAt            DateTime?
   // Who merged it — `self_merge_rate` is "merged by the author with no
   // non-author approval", so the merger and the approvals are both required.
-  mergedBy       String?
+  mergedBy            String?
   // When this PR's review timeline was last fetched. The discriminator between
   // "genuinely had no reviews" and "we never asked" — those are the same
   // absence of `code_pr_review` rows, and conflating them reports incomplete
   // collection as an alarming self-merge rate. Set even when the fetch found
   // zero reviews, because that is itself an answer.
-  reviewsFetchedAt DateTime?
+  reviewsFetchedAt    DateTime?
   // When the PR detail endpoint was last fetched for this row. Same purpose as
   // `reviewsFetchedAt`: without it, a PR that GitHub will never fill in — a
   // genuinely empty diff, or one merged by a since-deleted account so
   // `merged_by` is null forever — stays a reconciler candidate permanently.
   // Harmless for a hand-run endpoint; on a schedule it re-fetches those rows
   // every tick, burning the rate limit for eternity.
-  detailFetchedAt  DateTime?
+  detailFetchedAt     DateTime?
   // When this PR's commit subjects were fetched (`GET /pulls/{n}/commits`).
   // Same discriminator as its two siblings: an empty `commitMessages` on a PR
   // collected before 2026-08-12 means "never asked", not "carries no key" —
   // and commit messages are one of the three documented Jira-key sources, so
   // conflating the two silently understates linkage coverage.
-  commitsFetchedAt DateTime?
+  commitsFetchedAt    DateTime?
   // When this PR's commit SHAs were harvested into `code_commit`. Distinct
   // from `commitsFetchedAt`, and the distinction is the whole point: that
   // stamp is already set on essentially every PR (the 2026-08-14 message
@@ -670,17 +667,16 @@ model PullRequest {
   // need their commits collected. Reusing it would have retired every
   // candidate before the backfill began — the §12 #6 trap, one stamp later.
   commitShasFetchedAt DateTime?
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
 
-  @@unique([tenantId, repoFullName, externalNumber])
+  @@unique([tenantId, repoId, externalNumber])
   @@index([tenantId, repoFullName])
   @@index([tenantId, reviewsFetchedAt])
   @@index([tenantId, detailFetchedAt])
   @@index([tenantId, commitsFetchedAt])
   @@index([tenantId, commitShasFetchedAt])
   @@index([tenantId, headSha])
-  @@index([tenantId, repoId, externalNumber])
   @@map("code_pull_request")
 }
 
@@ -694,41 +690,40 @@ model PullRequest {
 // issue_status_history's changelog id. Reviews are immutable once submitted,
 // so there is nothing to update on conflict.
 model PrReview {
-  id             String   @id
-  tenantId       String
-  connectionId   String
-  repoFullName   String
+  id              String   @id
+  tenantId        String
+  connectionId    String
+  repoFullName    String
   /// GitHub repository id (decimal string) — the repo's identity (ADR-0015).
-  /// `repoFullName` is a display label. Nullable until the A1 backfill runs;
-  /// NOT NULL from migration 20261128100000.
-  repoId       String?
+  /// `repoFullName` is a display label, relabelled on rename.
+  repoId          String
   // Denormalized rather than a pull_request FK, matching how every other fact
   // in this schema addresses externals: source ids are VARCHAR, never re-minted.
-  externalNumber String
+  externalNumber  String
   /// GitHub's review id — stable per review, so re-collection de-dupes.
-  externalId     String
-  reviewerLogin  String?
+  externalId      String
+  reviewerLogin   String?
   /// Automation, not a person. Recorded at collection time from GitHub's own
   /// `user.type == "Bot"`, falling back to the `name[bot]` login convention.
   /// People metrics (coverage, latency, reviewer load) exclude these — a bot
   /// approving in seconds otherwise flatters both review coverage and review
   /// latency while no human has looked at the change (METRICS.md §0).
-  isBot          Boolean  @default(false)
+  isBot           Boolean  @default(false)
   /// approved | changes_requested | commented | dismissed
-  state          String
+  state           String
   /// Inline review comments attributed to this review, from the PR's review-
   /// comments endpoint. Drives review_depth and rubber_stamp_rate.
-  commentCount   Int      @default(0)
+  commentCount    Int      @default(0)
   /// Whether the comment counts for this PR were actually fetched. Without it,
   /// "reviewed with zero comments" (a rubber stamp) is indistinguishable from
   /// "we never counted", and rubber_stamp_rate would indict every PR collected
   /// before comment counting existed.
-  commentsCounted Boolean @default(false)
+  commentsCounted Boolean  @default(false)
   /// Whether the review carried a written body — the honest "substantive"
   /// signal available without the comments endpoint.
-  hasBody        Boolean  @default(false)
-  submittedAt    DateTime
-  createdAt      DateTime @default(now())
+  hasBody         Boolean  @default(false)
+  submittedAt     DateTime
+  createdAt       DateTime @default(now())
 
   @@unique([tenantId, externalId])
   @@index([tenantId, repoFullName, externalNumber])
@@ -739,14 +734,13 @@ model PrReview {
 }
 
 model Commit {
-  id           String   @id
+  id           String    @id
   tenantId     String
   connectionId String
   repoFullName String
   /// GitHub repository id (decimal string) — the repo's identity (ADR-0015).
-  /// `repoFullName` is a display label. Nullable until the A1 backfill runs;
-  /// NOT NULL from migration 20261128100000.
-  repoId       String?
+  /// `repoFullName` is a display label, relabelled on rename.
+  repoId       String
   sha          String
   message      String
   authorLogin  String?
@@ -754,25 +748,24 @@ model Commit {
   authorEmail  String?
   authoredAt   DateTime
   committedAt  DateTime?
-  additions    Int      @default(0)
-  deletions    Int      @default(0)
-  filesChanged Int      @default(0)
+  additions    Int       @default(0)
+  deletions    Int       @default(0)
+  filesChanged Int       @default(0)
   /// Number of parent commits: 1 for an ordinary commit, 2+ for a merge, 0 for
   /// a root commit. Null = not yet known (collected before this existed and not
   /// yet backfilled). A merge commit's stats are its diff against the first
   /// parent, so its lines are the merged branch's lines a second time — LOC and
   /// authorship counts exclude parentCount > 1 (METRICS.md §0).
   parentCount  Int?
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
 
-  @@unique([tenantId, repoFullName, sha])
+  @@unique([tenantId, repoId, sha])
   @@index([tenantId, authorLogin, authoredAt])
   @@index([tenantId, repoFullName, authoredAt])
   // Commit reads resolve a developer to their git emails too (see
   // DeveloperIdentity), so the email is a query predicate, not just a fact.
   @@index([tenantId, authorEmail, committedAt])
-  @@index([tenantId, repoId, sha])
   @@map("code_commit")
 }
 
@@ -784,18 +777,16 @@ model CommitBranch {
   tenantId     String
   repoFullName String
   /// GitHub repository id (decimal string) — the repo's identity (ADR-0015).
-  /// `repoFullName` is a display label. Nullable until the A1 backfill runs;
-  /// NOT NULL from migration 20261128100000.
-  repoId       String?
+  /// `repoFullName` is a display label, relabelled on rename.
+  repoId       String
   branch       String
   sha          String
   /// The earliest time the audit route saw the commit on this branch.
   firstSeenAt  DateTime
   createdAt    DateTime @default(now())
 
-  @@unique([tenantId, repoFullName, branch, sha])
+  @@unique([tenantId, repoId, branch, sha])
   @@index([tenantId, repoFullName, sha])
-  @@index([tenantId, repoId, branch, sha])
   @@map("code_commit_branch")
 }
 
@@ -926,23 +917,23 @@ model Orphan {
 /// matches are queued as orphans rather than silently merged (DATA-MODEL.md §3,
 /// CLAUDE.md "correlation is the moat").
 model DeveloperIdentity {
-  id           String   @id
-  tenantId     String
-  sourceSystem String // github | jira | sso
+  id                   String   @id
+  tenantId             String
+  sourceSystem         String // github | jira | sso
   /// Stable key for the observed identity: "login:<login>" when the source
   /// resolved an account, else "email:<lowercased email>".
-  sourceKey    String
-  sourceLogin  String?
-  email        String?
-  name         String?
+  sourceKey            String
+  sourceLogin          String?
+  email                String?
+  name                 String?
   /// The developer all of this person's identities roll up to — the source
   /// login when one is known, else the `email:` key. Read models group by this.
   canonicalDeveloperId String
-  confidence   Float
-  method       String // github_login | email_exact | name_normalized | unresolved
+  confidence           Float
+  method               String // github_login | email_exact | name_normalized | unresolved
   /// Evidence for the link, so any attribution can be explained and audited.
-  evidence     Json?
-  linkedUserId String?
+  evidence             Json?
+  linkedUserId         String?
   /// Kept off every figure that counts PEOPLE — pickers, head-counts, the
   /// Watchlist, the Sprint Health table — while their commits stay in the
   /// commit and LOC totals, so no repo-level number silently changes.
@@ -950,9 +941,9 @@ model DeveloperIdentity {
   /// Set from `IdentityOverride` with action `exclude`, never inferred: the
   /// same treatment bots and deprovisioned accounts already get, extended to
   /// the entities only a human can recognise as non-developers.
-  excluded     Boolean  @default(false)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  excluded             Boolean  @default(false)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
 
   @@unique([tenantId, sourceSystem, sourceKey])
   @@index([tenantId, canonicalDeveloperId])
@@ -1035,7 +1026,7 @@ model IdentityOverride {
 /// count and the reasons, because a silently shortened list is how a roster
 /// review loses the person it should have surfaced.
 model WatchlistExclusion {
-  id                   String    @id
+  id                   String   @id
   tenantId             String
   /// The developer this covers, as `DeveloperIdentity.canonicalDeveloperId`.
   canonicalDeveloperId String
@@ -1048,8 +1039,8 @@ model WatchlistExclusion {
   expiresAt            DateTime
   /// Who entered it — this is a human judgement and it carries a name.
   createdByUserId      String
-  createdAt            DateTime  @default(now())
-  updatedAt            DateTime  @updatedAt
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
 
   /// One live exclusion per developer; re-excluding updates the existing row.
   @@unique([tenantId, canonicalDeveloperId])
@@ -1157,10 +1148,10 @@ model TrackedDeveloper {
 /// (a role-ungated cron firing on multiple pods, or a manual re-run racing
 /// the cron) would both read "no row yet" and both post.
 model NoCommitDigestRun {
-  id           String    @id
-  tenantId     String
+  id                  String    @id
+  tenantId            String
   /// The IST calendar day reported on (YYYY-MM-DD).
-  reportedDay  String
+  reportedDay         String
   /// sent | sent_all_clear | withheld_stale_data | withheld_truncated_read
   /// | withheld_implausible | withheld_unevaluable | skipped_no_roster
   /// | failed
@@ -1170,37 +1161,37 @@ model NoCommitDigestRun {
   /// that resolved/suppressed away to nothing evaluable): the latter still
   /// posts a card explaining itself, the former posts nothing at all. See
   /// the `DigestOutcome` docblock in `no-commit-detection.service.ts`.
-  outcome      String
+  outcome             String
   /// How many developers were on the roster that day.
-  rosterCount  Int
+  rosterCount         Int
   /// How many developers were flagged (named in the notification).
-  flaggedCount Int
+  flaggedCount        Int
   /// The exact list sent; roster entries whose identity did not resolve; and
   /// those withheld because their commit data for the day was incomplete.
   /// The latter two are reported, never counted as inactive.
-  flagged      Json
-  unresolved   Json
-  incomplete   Json
+  flagged             Json
+  unresolved          Json
+  incomplete          Json
   /// Human-readable reason or explanation if the run did not send or was withheld.
-  detail       String?
+  detail              String?
   /// When a card was posted to the channel. Set for `sent`, `sent_all_clear`
   /// and all four `withheld_*` outcomes, since a card is posted for those
   /// too — only the names are missing from it. Null for `failed` and for
   /// `skipped_no_roster` — the latter is not a delivery failure, it is a
   /// deliberate decision to post nothing because there is no roster to
   /// report on; the row still exists so an operator can see the job ran.
-  deliveredAt  DateTime?
+  deliveredAt         DateTime?
   /// Commits in the reported day's window that could not be attributed to
   /// any developer (see `DigestDetection.unattributedCommits`). Disclosed on
   /// the card as counter-evidence to a name on the list, never used to gate
   /// or withhold — a person named above may be the author of one of these.
   /// Zero for the gates that return before the commit read runs.
-  unattributedCommits Int @default(0)
+  unattributedCommits Int       @default(0)
   /// What started the run: `cron` (the unattended 09:30 IST weekday sweep) or
   /// `manual` (an admin through POST /admin/notifications/no-commit-digest/run).
   /// Rows from before 2026-10-30 default to `manual` — every one of them was.
-  trigger      String    @default("manual")
-  createdAt    DateTime  @default(now())
+  trigger             String    @default("manual")
+  createdAt           DateTime  @default(now())
 
   @@unique([tenantId, reportedDay])
   @@index([tenantId, createdAt])

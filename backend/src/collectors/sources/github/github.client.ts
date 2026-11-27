@@ -112,6 +112,8 @@ export interface GithubHeadRefs {
 
 export interface GithubDefaultBranch {
   name?: string;
+  /** The repo's GitHub id (ADR-0015), from the same `GET /repos/{repo}` response. */
+  id?: string;
   /** From the same `GET /repos/{repo}` response; GitHub omits neither in practice, absent reads as false. */
   archived?: boolean;
   disabled?: boolean;
@@ -871,12 +873,14 @@ export class GithubClient implements GithubSourceClient {
     );
     if ('failure' in res) return res;
     const body = (await res.response.json()) as {
+      id?: number;
       default_branch?: string;
       archived?: boolean;
       disabled?: boolean;
     };
     return {
       name: body.default_branch,
+      id: body.id != null ? String(body.id) : undefined,
       archived: body.archived === true,
       disabled: body.disabled === true,
       rateLimit: this.readRateLimit(res.response),

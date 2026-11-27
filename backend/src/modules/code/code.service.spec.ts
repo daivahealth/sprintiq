@@ -65,6 +65,7 @@ describe('CodeService — PR commit messages', () => {
       sourceEventIds: ['evt_1'],
       occurredAt: new Date('2026-06-05T00:00:00.000Z'),
       payload: {
+        repoId: '9001',
         repoFullName: 'acme/payments',
         externalNumber: '4521',
         title: 'fix capture',
@@ -132,6 +133,7 @@ describe('CodeService — commit parent count', () => {
     sourceEventIds: ['evt_1'],
     occurredAt: new Date('2026-10-14T05:00:00.000Z'),
     payload: {
+      repoId: '9001',
       repoFullName: 'acme/payments',
       sha: 'abc123',
       message: 'Merge pull request #7',
@@ -198,6 +200,7 @@ describe('CodeService — branch tracking', () => {
     sourceEventIds: ['evt_1'],
     occurredAt: new Date(observedAt),
     payload: {
+      repoId: '9002',
       repoFullName: 'acme/ehr',
       branch: 'feat-x',
       sha: 'abc',
@@ -210,18 +213,19 @@ describe('CodeService — branch tracking', () => {
     await handle(event('2026-10-19T05:00:00.000Z'));
     const key = {
       tenantId: 'tenant-a',
-      repoFullName: 'acme/ehr',
+      repoId: '9002',
       branch: 'feat-x',
       sha: 'abc',
     };
     expect(commitBranch.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { tenantId_repoFullName_branch_sha: key },
+        where: { tenantId_repoId_branch_sha: key },
         create: expect.objectContaining({
           ...key,
+          repoFullName: 'acme/ehr',
           firstSeenAt: new Date('2026-10-19T05:00:00.000Z'),
         }),
-        update: {},
+        update: { repoFullName: 'acme/ehr' },
       }),
     );
     expect(commitBranch.updateMany).toHaveBeenCalledWith({
@@ -666,67 +670,101 @@ describe('CodeService — repository id (ADR-0015)', () => {
       }
     ).data;
     expect(reviews[0].repoId).toBe('1446771523');
-    // isolation: every fill is tenant-scoped
-    for (const m of [
-      prisma.pullRequest.updateMany,
-      prisma.commit.updateMany,
-      prisma.commitBranch.updateMany,
-    ]) {
-      expect(m).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            tenantId: 'tenant_a',
-            repoId: null,
-          }) as unknown,
-          data: { repoId: '1446771523' },
-        }),
-      );
-    }
   });
 
-  it('fills a NULL repoId on update but never replaces a set one', async () => {
+  it('keys the upsert on repoId and relabels repoFullName on update (rename)', async () => {
     const { prisma, handlers } = setup();
     await handlers.get(EventTypes.CODE_PR_OPENED)!({
       ...base,
       type: EventTypes.CODE_PR_OPENED,
       payload: {
         repoId: '2',
-        repoFullName: 'o/r',
+        repoFullName: 'o/renamed',
         externalNumber: '9',
         title: 't',
         branch: 'b',
         state: 'open',
       },
     } as never);
-    // The fill is conditional on the stored value being NULL, and the upsert
-    // update branch never carries repoId, so a stored '1' stays '1'.
-    const upsertArg = prisma.pullRequest.upsert.mock.calls[0][0] as {
+    const arg = prisma.pullRequest.upsert.mock.calls[0][0] as {
+      where: unknown;
       update: Record<string, unknown>;
     };
-    expect(upsertArg.update).not.toHaveProperty('repoId');
-    expect(prisma.pullRequest.updateMany).toHaveBeenCalledWith({
-      where: {
+    expect(arg.where).toEqual({
+      tenantId_repoId_externalNumber: {
         tenantId: 'tenant_a',
-        repoFullName: 'o/r',
+        repoId: '2',
         externalNumber: '9',
-        repoId: null,
       },
-      data: { repoId: '2' },
     });
+    expect(arg.update.repoFullName).toBe('o/renamed');
+    expect(arg.update).not.toHaveProperty('repoId');
   });
 
-  it('does not touch repoId when the event carries none', async () => {
+  it("a recreated repo's PR #1 is a different row from the deleted repo's PR #1", async () => {
     const { prisma, handlers } = setup();
-    await handlers.get(EventTypes.CODE_COMMIT_PUSHED)!({
-      ...base,
-      type: EventTypes.CODE_COMMIT_PUSHED,
-      payload: {
-        repoFullName: 'o/r',
-        sha: 's',
-        message: 'm',
-        authoredAt: '2026-11-06T00:00:00Z',
-      },
-    } as never);
-    expect(prisma.commit.updateMany).not.toHaveBeenCalled();
+    for (const [repoId, title] of [
+      ['1359746320', 'old'],
+      ['1446771523', 'new'],
+    ]) {
+      await handlers.get(EventTypes.CODE_PR_OPENED)!({
+        ...base,
+        type: EventTypes.CODE_PR_OPENED,
+        payload: {
+          repoId,
+          repoFullName: 'athmahealth/cssd',
+          externalNumber: '1',
+          title,
+          branch: 'b',
+          state: 'open',
+        },
+      } as never);
+    }
+    const wheres = prisma.pullRequest.upsert.mock.calls.map(
+      (c) =>
+        (
+          c[0] as {
+            where: {
+              tenantId_repoId_externalNumber: {
+                tenantId: string;
+                repoId: string;
+              };
+            };
+          }
+        ).where.tenantId_repoId_externalNumber,
+    );
+    // Same name + number, different repo ids: two distinct keys, so the
+    // second event cannot overwrite the first.
+    expect(wheres.map((w) => w.repoId)).toEqual(['1359746320', '1446771523']);
+    expect(wheres.every((w) => w.tenantId === 'tenant_a')).toBe(true);
+  });
+
+  it('rejects a code event without repoId', async () => {
+    const { prisma, handlers } = setup();
+    const noId = { repoFullName: 'o/r' };
+    await expect(
+      handlers.get(EventTypes.CODE_PR_OPENED)!({
+        ...base,
+        type: EventTypes.CODE_PR_OPENED,
+        payload: { ...noId, externalNumber: '1', title: 't', branch: 'b', state: 'open' },
+      } as never),
+    ).rejects.toThrow(/repoId/);
+    await expect(
+      handlers.get(EventTypes.CODE_COMMIT_PUSHED)!({
+        ...base,
+        type: EventTypes.CODE_COMMIT_PUSHED,
+        payload: { ...noId, sha: 's', message: 'm', authoredAt: '2026-11-06T00:00:00Z' },
+      } as never),
+    ).rejects.toThrow(/repoId/);
+    await expect(
+      handlers.get(EventTypes.CODE_COMMIT_BRANCH_OBSERVED)!({
+        ...base,
+        type: EventTypes.CODE_COMMIT_BRANCH_OBSERVED,
+        payload: { ...noId, branch: 'b', sha: 's', observedAt: '2026-11-06T00:00:00Z' },
+      } as never),
+    ).rejects.toThrow(/repoId/);
+    expect(prisma.pullRequest.upsert).not.toHaveBeenCalled();
+    expect(prisma.commit.upsert).not.toHaveBeenCalled();
+    expect(prisma.commitBranch.upsert).not.toHaveBeenCalled();
   });
 });

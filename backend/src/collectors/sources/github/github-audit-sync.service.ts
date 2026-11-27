@@ -1772,6 +1772,11 @@ export class GithubAuditSyncService {
     const branch = await this.client.getDefaultBranch(repo, token);
     this.chargeCore(ctx, branch.rateLimit);
     if (!branch.name) return this.seedFailure(ctx, repo, branch.failure);
+    // ADR-0015: ref tips and ranges are keyed on the repo id. The connection
+    // may predate the first poll that resolves it, so the id GitHub just
+    // returned for this repo is the fallback; neither means we cannot key it.
+    const repoId = connection.repoId ?? branch.id;
+    if (!repoId) return this.seedFailure(ctx, repo, 'failed');
     if (ctx.stopForBudget) return 'budget';
     const refs = await this.client.listHeadRefs(repo, token);
     this.chargeCore(ctx, refs.rateLimit);
@@ -1795,7 +1800,7 @@ export class GithubAuditSyncService {
       id: newId(),
       tenantId: ctx.tenantId,
       repoFullName: repo,
-      repoId: connection.repoId ?? null,
+      repoId,
       seenAt: ctx.now,
       ...t,
     }));
@@ -1812,7 +1817,7 @@ export class GithubAuditSyncService {
             runId: ctx.runId,
             connectionId: connection.id,
             repoFullName: repo,
-            repoId: connection.repoId ?? null,
+            repoId,
             ref: r.ref,
             baseSha: r.baseSha ?? null,
             baseRef: r.baseRef ?? null,
@@ -1988,6 +1993,9 @@ export class GithubAuditSyncService {
       registration.wouldRegister.push(repo);
       return { ok: true };
     }
+    // ADR-0015: no repo id, no identity to key the tips and ranges on.
+    const repoId = branch.id;
+    if (!repoId) return this.registrationFailure(ctx, repo, 'failed');
     if (ctx.stopForBudget) return { ok: false, error: BUDGET_NOT_PLANNED };
     const refs = await this.client.listHeadRefs(repo, token);
     this.chargeCore(ctx, refs.rateLimit);
@@ -2001,6 +2009,7 @@ export class GithubAuditSyncService {
       name: repo,
       config: { repoFullName: repo, backfillSince },
       secretRef,
+      repoId,
     });
     ctx.repos.set(repo, connection);
     counters.reposRegistered++;
@@ -2024,7 +2033,7 @@ export class GithubAuditSyncService {
       id: newId(),
       tenantId: ctx.tenantId,
       repoFullName: repo,
-      repoId: connection.repoId ?? null,
+      repoId,
       seenAt: ctx.now,
       ...t,
     }));
@@ -2041,7 +2050,7 @@ export class GithubAuditSyncService {
             runId: ctx.runId,
             connectionId: connection.id,
             repoFullName: repo,
-            repoId: connection.repoId ?? null,
+            repoId,
             ref: r.ref,
             baseSha: r.baseSha ?? null,
             baseRef: r.baseRef ?? null,
@@ -2131,6 +2140,9 @@ export class GithubAuditSyncService {
       return { ok: false, error: refs.failure ?? 'failed' };
     }
     ctx.counters.compareCandidatesNaive += documentIds.length;
+    // Stored tips are repo-id keyed (NOT NULL); the connection's id is fresher
+    // when a poll has seen a delete-and-recreate.
+    const repoId = connection.repoId ?? marker.repoId;
 
     const diff = diffTips(
       repo,
@@ -2157,7 +2169,7 @@ export class GithubAuditSyncService {
             runId: ctx.runId,
             connectionId: connection.id,
             repoFullName: repo,
-            repoId: connection.repoId ?? null,
+            repoId,
             ref: r.ref,
             baseSha: r.baseSha ?? null,
             baseRef: r.baseRef ?? null,
@@ -2171,9 +2183,9 @@ export class GithubAuditSyncService {
       for (const u of diff.upserts) {
         await tx.githubRefTip.upsert({
           where: {
-            tenantId_repoFullName_ref: {
+            tenantId_repoId_ref: {
               tenantId: ctx.tenantId,
-              repoFullName: repo,
+              repoId,
               ref: u.ref,
             },
           },
@@ -2181,12 +2193,12 @@ export class GithubAuditSyncService {
             id: newId(),
             tenantId: ctx.tenantId,
             repoFullName: repo,
-            repoId: connection.repoId ?? null,
+            repoId,
             ref: u.ref,
             sha: u.sha,
             seenAt: ctx.now,
           },
-          update: { sha: u.sha, seenAt: ctx.now },
+          update: { repoFullName: repo, sha: u.sha, seenAt: ctx.now },
         });
       }
       if (diff.deletes.length > 0) {
@@ -2623,9 +2635,9 @@ export class GithubAuditSyncService {
   ): Promise<Set<string> | undefined> {
     const marker = await this.prisma.githubRefTip.findUnique({
       where: {
-        tenantId_repoFullName_ref: {
+        tenantId_repoId_ref: {
           tenantId: ctx.tenantId,
-          repoFullName: range.repoFullName,
+          repoId: range.repoId,
           ref: DEFAULT_BRANCH_MARKER,
         },
       },
