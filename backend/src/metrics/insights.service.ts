@@ -1272,9 +1272,7 @@ export class InsightsService {
 
     // Reviewer load, excluding self-reviews so a team of one doesn't read as
     // perfectly distributed. Team-level distribution only — never a ranking.
-    const authorByPr = new Map(
-      merged.map((pr) => [prKey(pr), pr.authorLogin]),
-    );
+    const authorByPr = new Map(merged.map((pr) => [prKey(pr), pr.authorLogin]));
     const perReviewer = new Map<string, number>();
     for (const r of humanReviews) {
       const author = authorByPr.get(prRef(r.repoId, r.externalNumber));

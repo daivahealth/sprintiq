@@ -34,7 +34,12 @@ export function developerBranches(
     committedAt: Date | null;
     authoredAt: Date;
   }[],
-  links: { repoFullName: string; repoId: string; branch: string; sha: string }[],
+  links: {
+    repoFullName: string;
+    repoId: string;
+    branch: string;
+    sha: string;
+  }[],
   prStatus: ReadonlyMap<string, 'merged' | 'open' | 'closed'>,
   cap: number = DEVELOPER_BRANCHES_CAP,
 ): { branches: DeveloperBranch[]; branchesTotal: number } {

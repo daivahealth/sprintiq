@@ -82,9 +82,6 @@ interface Unresolved {
   reason: string;
 }
 
-const same = (a: string | null, b: string): boolean =>
-  a !== null && a.toLowerCase() === b.toLowerCase();
-
 export async function runRekey(opts: RekeyOptions): Promise<void> {
   const { prisma, secrets, tenantId, apply, allowPartial } = opts;
   /* eslint-disable no-console */

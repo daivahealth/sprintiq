@@ -100,7 +100,7 @@ describe('MetricsService.computePrCycleTimeForRepos', () => {
     });
   });
 
-  it('pairs a project\'s correlation refs with PRs by repo id (ADR-0015)', async () => {
+  it("pairs a project's correlation refs with PRs by repo id (ADR-0015)", async () => {
     // athmahealth/cssd #1 exists in the deleted repo and its recreation; only
     // the new repo's PR is linked to the project.
     (correlation.pullRequestRefsByProject as jest.Mock).mockResolvedValue(
@@ -108,12 +108,20 @@ describe('MetricsService.computePrCycleTimeForRepos', () => {
     );
     (code.listPullRequestsByRefs as jest.Mock).mockResolvedValue([
       {
-        ...pr('athmahealth/cssd', '2026-06-01T00:00:00Z', '2026-06-01T10:00:00Z'),
+        ...pr(
+          'athmahealth/cssd',
+          '2026-06-01T00:00:00Z',
+          '2026-06-01T10:00:00Z',
+        ),
         repoId: '1359746320',
         externalNumber: '1',
       },
       {
-        ...pr('athmahealth/cssd', '2026-06-01T00:00:00Z', '2026-06-01T02:00:00Z'),
+        ...pr(
+          'athmahealth/cssd',
+          '2026-06-01T00:00:00Z',
+          '2026-06-01T02:00:00Z',
+        ),
         repoId: '1446771523',
         externalNumber: '1',
       },

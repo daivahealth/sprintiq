@@ -35,7 +35,9 @@ function setup() {
   };
   const client = {
     listHeadRefs: jest.fn(),
-    getDefaultBranch: jest.fn().mockResolvedValue({ id: '1001', name: 'master' }),
+    getDefaultBranch: jest
+      .fn()
+      .mockResolvedValue({ id: '1001', name: 'master' }),
     compareAll: jest.fn(),
     listBranchCommits: jest.fn(),
     getCommitDetail: jest.fn().mockResolvedValue({
@@ -969,9 +971,9 @@ describe('executePending', () => {
 
 describe('commitBranchKey', () => {
   it('keys a commit on a branch by repo, branch and sha', () => {
-    expect(
-      commitBranchKey('1446771523', 'ACT-1/fix', 'abc'),
-    ).toBe('github:1446771523:branch:ACT-1/fix:commit:abc');
+    expect(commitBranchKey('1446771523', 'ACT-1/fix', 'abc')).toBe(
+      'github:1446771523:branch:ACT-1/fix:commit:abc',
+    );
   });
 });
 

@@ -280,7 +280,9 @@ describe('CorrelationService — refs on repo id', () => {
   it('writes the link from {repoId}#{n}, never the repo name', async () => {
     const { service, prisma } = setup();
     await (
-      service as unknown as { correlatePullRequest: (e: never) => Promise<void> }
+      service as unknown as {
+        correlatePullRequest: (e: never) => Promise<void>;
+      }
     ).correlatePullRequest(prEvent({}));
     expect(prisma.correlationLink.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -296,7 +298,9 @@ describe('CorrelationService — refs on repo id', () => {
   it('writes an orphan as {repoId}#{n}', async () => {
     const { service, prisma } = setup();
     await (
-      service as unknown as { correlatePullRequest: (e: never) => Promise<void> }
+      service as unknown as {
+        correlatePullRequest: (e: never) => Promise<void>;
+      }
     ).correlatePullRequest(prEvent({ title: 'no key', branch: 'main' }));
     expect(prisma.orphan.create).toHaveBeenCalledWith({
       data: expect.objectContaining({

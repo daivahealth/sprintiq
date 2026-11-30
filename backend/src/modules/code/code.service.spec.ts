@@ -745,21 +745,37 @@ describe('CodeService — repository id (ADR-0015)', () => {
       handlers.get(EventTypes.CODE_PR_OPENED)!({
         ...base,
         type: EventTypes.CODE_PR_OPENED,
-        payload: { ...noId, externalNumber: '1', title: 't', branch: 'b', state: 'open' },
+        payload: {
+          ...noId,
+          externalNumber: '1',
+          title: 't',
+          branch: 'b',
+          state: 'open',
+        },
       } as never),
     ).rejects.toThrow(/repoId/);
     await expect(
       handlers.get(EventTypes.CODE_COMMIT_PUSHED)!({
         ...base,
         type: EventTypes.CODE_COMMIT_PUSHED,
-        payload: { ...noId, sha: 's', message: 'm', authoredAt: '2026-11-06T00:00:00Z' },
+        payload: {
+          ...noId,
+          sha: 's',
+          message: 'm',
+          authoredAt: '2026-11-06T00:00:00Z',
+        },
       } as never),
     ).rejects.toThrow(/repoId/);
     await expect(
       handlers.get(EventTypes.CODE_COMMIT_BRANCH_OBSERVED)!({
         ...base,
         type: EventTypes.CODE_COMMIT_BRANCH_OBSERVED,
-        payload: { ...noId, branch: 'b', sha: 's', observedAt: '2026-11-06T00:00:00Z' },
+        payload: {
+          ...noId,
+          branch: 'b',
+          sha: 's',
+          observedAt: '2026-11-06T00:00:00Z',
+        },
       } as never),
     ).rejects.toThrow(/repoId/);
     expect(prisma.pullRequest.upsert).not.toHaveBeenCalled();

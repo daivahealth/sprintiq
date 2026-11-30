@@ -16,7 +16,9 @@ function setup() {
   const audit = { listGitPushes: jest.fn() };
   const client = {
     listHeadRefs: jest.fn(),
-    getDefaultBranch: jest.fn().mockResolvedValue({ id: '1001', name: 'master' }),
+    getDefaultBranch: jest
+      .fn()
+      .mockResolvedValue({ id: '1001', name: 'master' }),
     compareAll: jest.fn(),
     listBranchCommits: jest
       .fn()

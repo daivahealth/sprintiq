@@ -25,7 +25,9 @@ function setup() {
   const audit = { listGitPushes: jest.fn() };
   const client = {
     listHeadRefs: jest.fn(),
-    getDefaultBranch: jest.fn().mockResolvedValue({ id: '1001', name: 'master' }),
+    getDefaultBranch: jest
+      .fn()
+      .mockResolvedValue({ id: '1001', name: 'master' }),
     compareAll: jest.fn(),
     listBranchCommits: jest
       .fn()
@@ -207,7 +209,9 @@ describe('GithubAuditSyncService.runTenant (discovery)', () => {
     const { svc, prisma, client } = setup();
     seedTenant(prisma, 't1', ['acme/ehr', 'acme/private', 'acme/amma']);
     client.getDefaultBranch.mockImplementation(async (repo: string) =>
-      repo === 'acme/private' ? { failure: 'forbidden' } : { id: '1001', name: 'master' },
+      repo === 'acme/private'
+        ? { failure: 'forbidden' }
+        : { id: '1001', name: 'master' },
     );
     client.listHeadRefs.mockResolvedValue({
       tips: new Map([['master', 'm1']]),
@@ -935,7 +939,9 @@ describe('GithubAuditSyncService.runTenant (org-wide refusal guard)', () => {
     const { svc, prisma, client } = setup();
     seedTenant(prisma, 't1', ['acme/a', 'acme/b', 'acme/c', 'acme/d']);
     client.getDefaultBranch.mockImplementation(async (repo: string) =>
-      repo === 'acme/d' ? { id: '1001', name: 'master' } : { failure: 'forbidden' },
+      repo === 'acme/d'
+        ? { id: '1001', name: 'master' }
+        : { failure: 'forbidden' },
     );
     client.listHeadRefs.mockResolvedValue({
       tips: new Map([['master', 'm1']]),
@@ -1012,7 +1018,9 @@ describe('GithubAuditSyncService.runTenant (org-wide refusal guard)', () => {
     const { svc, prisma, client } = setup();
     seedTenant(prisma, 't1', ['acme/a', 'acme/b', 'acme/c', 'acme/d']);
     client.getDefaultBranch.mockImplementation(async (repo: string) =>
-      repo === 'acme/a' ? { failure: 'forbidden' } : { id: '1001', name: 'master' },
+      repo === 'acme/a'
+        ? { failure: 'forbidden' }
+        : { id: '1001', name: 'master' },
     );
     client.listHeadRefs.mockResolvedValue({
       tips: new Map([['master', 'm1']]),
@@ -1040,7 +1048,9 @@ describe('GithubAuditSyncService.runTenant (org-wide refusal guard)', () => {
       tips: new Map([['master', 'm1']]),
     });
     client.getDefaultBranch.mockImplementation(async (repo: string) =>
-      repo === 'acme/gone' ? { failure: 'forbidden' } : { id: '1001', name: 'master' },
+      repo === 'acme/gone'
+        ? { failure: 'forbidden' }
+        : { id: '1001', name: 'master' },
     );
     const r = await svc.runTenant('t1', SHADOW, NOW);
     // Only one repo (acme/gone) was ever touched by planRepo's own seeding —
@@ -2445,7 +2455,11 @@ describe('GithubAuditSyncService.runTenant (auto-registering unregistered repos)
   it('in shadow mode still skips an archived repo without reporting it as would-register', async () => {
     const { svc, audit, client, connections } = fresh();
     audit.listGitPushes.mockResolvedValue(auditOf(push('e1', 'acme/fresh')));
-    client.getDefaultBranch.mockResolvedValue({ id: '1001', name: 'main', archived: true });
+    client.getDefaultBranch.mockResolvedValue({
+      id: '1001',
+      name: 'main',
+      archived: true,
+    });
     const r = await svc.runTenant('t1', SHADOW, NOW);
     expect(r.counters).toMatchObject({
       reposWouldRegister: 0,

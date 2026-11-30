@@ -1066,7 +1066,10 @@ function numbersByRepoId(
 ): { repoId: string; externalNumber: { in: string[] } }[] {
   const byRepo = new Map<string, string[]>();
   for (const pr of prs) {
-    byRepo.set(pr.repoId, [...(byRepo.get(pr.repoId) ?? []), pr.externalNumber]);
+    byRepo.set(pr.repoId, [
+      ...(byRepo.get(pr.repoId) ?? []),
+      pr.externalNumber,
+    ]);
   }
   return [...byRepo.entries()].map(([repoId, numbers]) => ({
     repoId,

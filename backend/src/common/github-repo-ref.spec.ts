@@ -27,14 +27,22 @@ describe('github-repo-ref', () => {
   });
 
   it('parses a PR ref, splitting on the last #', () => {
-    expect(parsePrRef('1446771523#12')).toEqual({ repoId: '1446771523', externalNumber: '12' });
-    expect(parsePrRef('legacy:acme/a#b#7')).toEqual({ repoId: 'legacy:acme/a#b', externalNumber: '7' });
+    expect(parsePrRef('1446771523#12')).toEqual({
+      repoId: '1446771523',
+      externalNumber: '12',
+    });
+    expect(parsePrRef('legacy:acme/a#b#7')).toEqual({
+      repoId: 'legacy:acme/a#b',
+      externalNumber: '7',
+    });
     expect(parsePrRef('no-hash')).toBeNull();
     expect(parsePrRef('123#')).toBeNull();
   });
 
   it('marks unresolvable repos explicitly', () => {
-    expect(legacyRepoId('athmahealth/aprm-app')).toBe('legacy:athmahealth/aprm-app');
+    expect(legacyRepoId('athmahealth/aprm-app')).toBe(
+      'legacy:athmahealth/aprm-app',
+    );
     expect(isLegacyRepoId('legacy:athmahealth/aprm-app')).toBe(true);
     expect(isLegacyRepoId('1446771523')).toBe(false);
   });

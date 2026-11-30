@@ -93,7 +93,12 @@ function collapse<T extends { id: string }>(
   const doomed: string[] = [];
   for (const g of groups.values()) {
     if (g.length < 2) continue;
-    doomed.push(...[...g].sort(order).slice(1).map((r) => r.id));
+    doomed.push(
+      ...[...g]
+        .sort(order)
+        .slice(1)
+        .map((r) => r.id),
+    );
   }
   return doomed;
 }
