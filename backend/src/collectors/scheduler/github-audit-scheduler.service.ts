@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { GithubRepoLifecycleService } from '../sources/github/github-repo-lifecycle.service';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { AppRole, roleRunsScheduler } from '../../config/app-role';
@@ -57,6 +58,7 @@ export class GithubAuditSchedulerService {
     private readonly sync: GithubAuditSyncService,
     private readonly tenantContext: TenantContextService,
     private readonly config: ConfigService,
+    @Optional() private readonly lifecycle?: GithubRepoLifecycleService,
   ) {}
 
   @Cron(AUDIT_CRON)
@@ -69,9 +71,33 @@ export class GithubAuditSchedulerService {
       AUDIT_SWEEP_KEY,
       cfg.intervalMinutes,
       'GitHub audit sync',
-      (tenantId, organization) =>
-        this.sync.runTenant(tenantId, cfg, undefined, organization),
+      async (tenantId, organization) => {
+        // Repository lifecycle first (ADR-0016), so a 404 the poller meets
+        // this cycle is explained by an up-to-date log. Its failure never
+        // stops the push sync.
+        await this.syncLifecycle(tenantId, organization);
+        return this.sync.runTenant(tenantId, cfg, undefined, organization);
+      },
     );
+  }
+
+  private async syncLifecycle(
+    tenantId: string,
+    organization: string,
+  ): Promise<void> {
+    if (!this.lifecycle) return;
+    try {
+      const r = await this.lifecycle.syncOrg(tenantId, organization);
+      if (r.ingested > 0 || r.status === 'failed') {
+        this.logger.log(
+          `Repo lifecycle for tenant ${tenantId} org ${organization}: ${r.status}${r.reason ? ` (${r.reason})` : ''}, ${r.fetched} read, ${r.ingested} new`,
+        );
+      }
+    } catch (err) {
+      this.logger.error(
+        `Repo lifecycle for tenant ${tenantId} org ${organization} failed: ${(err as Error).message}`,
+      );
+    }
   }
 
   /**

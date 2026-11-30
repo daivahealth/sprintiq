@@ -53,25 +53,25 @@ model User {
 // ---------------------------------------------------------------------------
 
 model Connection {
-  id                  String    @id
-  tenantId            String
-  sourceSystem        String
-  name                String
+  id                   String    @id
+  tenantId             String
+  sourceSystem         String
+  name                 String
   /// GitHub repository id (decimal string) — the repo's identity (ADR-0015).
   /// `repoFullName` is a display label. Stays nullable: a connection exists
   /// before its first poll resolves the id (ADR-0015).
-  repoId              String?
-  config              Json
-  secretRef           String?
-  webhookSecretRef    String?
-  syncCursors         Json
-  rateLimitState      Json
-  status              String    @default("pending")
+  repoId               String?
+  config               Json
+  secretRef            String?
+  webhookSecretRef     String?
+  syncCursors          Json
+  rateLimitState       Json
+  status               String    @default("pending")
   // When this connection last *reached* its source. NOT a completeness measure:
   // a connection can talk to GitHub successfully every 5 minutes while still
   // being 80 pages behind in its backfill. Use collectedThroughAt for "is
   // today's data in?" — see METRICS.md §9 data_freshness.
-  lastSyncAt          DateTime?
+  lastSyncAt           DateTime?
   // The two ends of what this connection has actually collected. Together they
   // answer "is the range this board is showing complete?", which one watermark
   // alone cannot: a board showing the last 7 days over a complete last 7 days
@@ -87,25 +87,32 @@ model Connection {
   // (ORDER BY updated ASC), so collectedBackTo is the floor at once and
   // collectedThroughAt climbs. Derived from each collector's own cursors,
   // which only it can interpret.
-  collectedThroughAt  DateTime?
-  collectedBackTo     DateTime?
+  collectedThroughAt   DateTime?
+  collectedBackTo      DateTime?
   // Set by an admin "sync now" and cleared the moment the connection actually
   // syncs. A pending flag, not a timestamp comparison: a connection carrying one
   // is due regardless of its interval AND sorts to the head of the sweep, so on
   // a 195-connection tenant "sync now" means next rather than eventually.
-  syncRequestedAt     DateTime?
-  syncLagSeconds      Int       @default(0)
+  syncRequestedAt      DateTime?
+  syncLagSeconds       Int       @default(0)
   // Set once, the first tick the historical backfill (all entity types) fully completes.
-  backfillCompletedAt DateTime?
+  backfillCompletedAt  DateTime?
   // Health of the most recent sync pass. A pass that reached the source but was
   // rejected (revoked token, renamed repo, expired page token) still returns
   // zero events, which is indistinguishable from "nothing changed" — so without
   // this a broken connection reports a successful sync and shows as healthy
   // indefinitely. Cleared on the next clean pass.
-  lastError           String?
-  lastErrorAt         DateTime?
-  createdAt           DateTime  @default(now())
-  updatedAt           DateTime  @updatedAt
+  lastError            String?
+  lastErrorAt          DateTime?
+  // A repository confirmed destroyed on GitHub (ADR-0016): set with status
+  // "deleted" from the org audit log's repo.destroy entry, and cleared when
+  // the name is recreated. Who deleted it, when, and which audit entry proved
+  // it — so a retired connection is explained, never silently gone.
+  deletedAt            DateTime?
+  deletedBy            String?
+  deletionAuditEventId String?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
 
   @@index([tenantId, sourceSystem])
   // The sweep's query: filter on sourceSystem+status, then order
@@ -243,6 +250,36 @@ model RawEvent {
 /// after a window's complete audit set has been fetched AND its work queued
 /// as GithubPushRange rows (spec §4.5). `seededAt` marks the one-off pass that
 /// stored every repo's branch tips; audit discovery covers pushes after it.
+// One repository lifecycle entry from a GitHub organisation's audit log
+// (ADR-0016): repo.create / destroy / rename / transfer / archived /
+// unarchived. Written by the lifecycle projector from `code.repo.lifecycle`
+// domain events, so every row traces to its raw event. Read to explain a 404:
+// a destroy of the connection's repo id retires the connection; a rename or
+// transfer moves it; nothing explains it → the existing failure stands.
+model GithubRepoLifecycleEvent {
+  id               String   @id
+  tenantId         String
+  organization     String
+  // The audit log's _document_id: the dedupe key, per tenant.
+  documentId       String
+  action           String
+  repoId           String?
+  // Full name AFTER the event (a rename's new name).
+  repoFullName     String
+  // A rename's previous full name.
+  previousFullName String?
+  actor            String?
+  occurredAt       DateTime
+  rawEventId       String?
+  createdAt        DateTime @default(now())
+
+  @@unique([tenantId, documentId])
+  @@index([tenantId, repoId, occurredAt])
+  @@index([tenantId, repoFullName, occurredAt])
+  @@index([tenantId, organization, occurredAt])
+  @@map("collectors_github_repo_lifecycle")
+}
+
 model GithubAuditCheckpoint {
   id           String    @id
   tenantId     String

@@ -1329,7 +1329,95 @@ describe('GithubCollector.poll — repo identity (ADR-0015)', () => {
     expect(client.getRepoIdentity).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps today's failure behaviour on 404 (lifecycle is Plan B)", async () => {
+  describe('404 explained by the repo lifecycle (ADR-0016)', () => {
+    const destroy = {
+      documentId: 'd1',
+      organization: 'acme',
+      action: 'repo.destroy' as const,
+      repoId: '7',
+      repoFullName: 'acme/payments',
+      previousFullName: null,
+      actor: 'admin1',
+      occurredAt: new Date('2026-11-26T06:40:00Z'),
+    };
+    let lifecycle: { resolveMissing: jest.Mock };
+    beforeEach(() => {
+      lifecycle = { resolveMissing: jest.fn() };
+      const secrets = {
+        resolve: jest.fn().mockResolvedValue('tok'),
+      } as unknown as jest.Mocked<SecretsService>;
+      collector = new GithubCollector(
+        client,
+        connections,
+        secrets,
+        audit,
+        lifecycle as never,
+      );
+      client.getRepoIdentity.mockResolvedValue({ failure: 'not_found' });
+    });
+
+    it('a confirmed deletion retires the pass as skipped, not failed', async () => {
+      lifecycle.resolveMissing.mockResolvedValue({
+        kind: 'deleted',
+        event: destroy,
+      });
+
+      const result = await collector.poll(baseConnection({ repoId: '7' }));
+
+      expect(result).toEqual({ envelopes: [], skipped: 'repo-deleted' });
+      expect(lifecycle.resolveMissing).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'conn_1' }),
+        'acme/payments',
+      );
+      expect(connections.setSyncHealth).not.toHaveBeenCalled();
+      expect(client.listPullRequestsPage).not.toHaveBeenCalled();
+    });
+
+    it('an unexplained 404 keeps the existing failure (which blocks the digest)', async () => {
+      lifecycle.resolveMissing.mockResolvedValue({
+        kind: 'unexplained',
+        reason: 'no repository lifecycle event in the audit log',
+      });
+
+      const result = await collector.poll(baseConnection({ repoId: '7' }));
+
+      expect(result).toEqual({ envelopes: [], failed: true });
+      expect(connections.setSyncHealth).toHaveBeenCalledWith(
+        'conn_1',
+        expect.stringContaining('GitHub rejected a request'),
+      );
+    });
+
+    it('a move re-polls once under the new name, and never twice', async () => {
+      lifecycle.resolveMissing.mockResolvedValue({
+        kind: 'moved',
+        newFullName: 'acme/billing',
+        event: { ...destroy, action: 'repo.rename' },
+      });
+      (connections as unknown as { findById: jest.Mock }).findById = jest
+        .fn()
+        .mockResolvedValue(
+          baseConnection({
+            repoId: '7',
+            status: 'active',
+            config: { repoFullName: 'acme/billing' },
+          }),
+        );
+
+      const result = await collector.poll(baseConnection({ repoId: '7' }));
+
+      // The re-poll met another 404: it does not move again, it fails.
+      expect(lifecycle.resolveMissing).toHaveBeenCalledTimes(2);
+      expect(client.getRepoIdentity).toHaveBeenNthCalledWith(
+        2,
+        'acme/billing',
+        'tok',
+      );
+      expect(result).toEqual({ envelopes: [], failed: true });
+    });
+  });
+
+  it('keeps the failure behaviour on 404 when no lifecycle service is wired', async () => {
     client.getRepoIdentity.mockResolvedValue({ failure: 'not_found' });
 
     const result = await collector.poll(baseConnection());

@@ -30,6 +30,7 @@ import {
 } from './github.client';
 import { prIdempotencyKey } from '../../../common/github-repo-ref';
 import { buildCommitEnvelope } from './github-commit-envelope';
+import { GithubRepoLifecycleService } from './github-repo-lifecycle.service';
 import {
   GITHUB_SOURCE_CLIENT,
   GithubPageRef,
@@ -179,6 +180,7 @@ export class GithubCollector extends BaseSourceCollector {
     private readonly connections: ConnectionsService,
     private readonly secrets: SecretsService,
     @Optional() @Inject(AUDIT_SINK) private readonly audit?: AuditSink,
+    @Optional() private readonly lifecycle?: GithubRepoLifecycleService,
   ) {
     super();
   }
@@ -371,6 +373,26 @@ export class GithubCollector extends BaseSourceCollector {
         });
       }
       return { envelopes: [], skipped: 'rate-limited' };
+    }
+    // A 404 is explained by the org audit log where it can be (ADR-0016): a
+    // destroyed repository retires the connection, which then no longer
+    // counts as failing; a rename or transfer moves it and collects under the
+    // new name in the same pass. Anything unexplained keeps the failure below.
+    if (identity.failure === 'not_found' && this.lifecycle) {
+      const verdict = await this.lifecycle.resolveMissing(
+        connection,
+        configuredName,
+      );
+      if (verdict.kind === 'deleted') {
+        return { envelopes: [], skipped: 'repo-deleted' };
+      }
+      if (verdict.kind === 'moved' && !options.afterMove) {
+        const moved = await this.connections.findById(connection.id);
+        if (moved?.status === 'active') {
+          return this.poll(moved, { ...options, afterMove: true });
+        }
+        return { envelopes: [] };
+      }
     }
     if (identity.failure || !identity.id) {
       await this.connections.setSyncHealth(

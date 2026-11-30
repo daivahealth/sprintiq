@@ -71,6 +71,8 @@ const SKIP_REASONS: Record<PollSkipReason, string> = {
     'Skipped — no credential resolved for this connection, so this pass never called the source.',
   'not-configured':
     'Skipped — the connection is missing required config (repository / site), so this pass never called the source.',
+  'repo-deleted':
+    'Retired — the repository was destroyed on GitHub (org audit log), so the connection stops collecting (ADR-0016).',
 };
 
 @Injectable()

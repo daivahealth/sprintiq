@@ -10,6 +10,7 @@ import { GithubActivityVerifyService } from './sources/github/github-activity-ve
 import { GithubAuditLogClient } from './sources/github/github-audit-log.client';
 import { GithubAuditReportService } from './sources/github/github-audit-report.service';
 import { GithubAuditSyncService } from './sources/github/github-audit-sync.service';
+import { GithubRepoLifecycleService } from './sources/github/github-repo-lifecycle.service';
 import { GithubAuditSchedulerService } from './scheduler/github-audit-scheduler.service';
 import { GithubOrgSyncSchedulerService } from './scheduler/github-org-sync-scheduler.service';
 import { GithubCopilotSchedulerService } from './scheduler/github-copilot-scheduler.service';
@@ -74,6 +75,7 @@ import { WebhooksController } from './webhooks/webhooks.controller';
     GithubOrgSyncService,
     GithubAuditLogClient,
     GithubAuditSyncService,
+    GithubRepoLifecycleService,
     GithubAuditReportService,
     GithubAuditSchedulerService,
     GithubOrgSyncSchedulerService,
