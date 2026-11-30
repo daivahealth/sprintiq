@@ -1,5 +1,5 @@
 -- ADR-0015 expand: GitHub repository id becomes the identity of GitHub data.
--- Nullable until the backfill runs; NOT NULL follows in 20261128100000.
+-- Nullable until the backfill runs; NOT NULL follows in 20261130110000.
 
 -- AlterTable
 ALTER TABLE "connections_connection" ADD COLUMN "repoId" TEXT;

@@ -303,12 +303,12 @@ Until the backfill finishes, un-backfilled commits count as ordinary commits, so
 
 ### 6.7 GitHub repository identity backfill ([ADR-0015](../ADR/0015-github-repository-identity.md))
 
-Migration `20261127100000_github_repo_id_expand` adds nullable `repoId` columns (DATA-MODEL.md §5.1). New collection fills them; history is filled once by `backend/scripts/github-repo-identity.ts`, run from `backend/` with the tenant's secrets in the environment (`SECRETS_ENCRYPTION_KEY`, token env vars).
+Migration `20261130100000_github_repo_id_expand` adds nullable `repoId` columns (DATA-MODEL.md §5.1). New collection fills them; history is filled once by `backend/scripts/github-repo-identity.ts`, run from `backend/` with the tenant's secrets in the environment (`SECRETS_ENCRYPTION_KEY`, token env vars).
 
 **Deploy order on the host (A1):**
 
 1. Stop the backend.
-2. `npx prisma migrate deploy` (applies `20261127100000_github_repo_id_expand`; by hand, as in §3.1).
+2. `npx prisma migrate deploy` (applies `20261130100000_github_repo_id_expand`; by hand, as in §3.1).
 3. Start the backend.
 4. `npm run github:repo-identity -- --tenant <t>` (dry run). Review the console summary and the report.
 5. `npm run github:repo-identity -- --tenant <t> --apply`.

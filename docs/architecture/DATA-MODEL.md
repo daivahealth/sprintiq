@@ -218,7 +218,7 @@ Three guards, all tested:
 
 ### 5.1 Repository identity (`repoId`, [ADR-0015](../ADR/0015-github-repository-identity.md))
 
-A repository's name is not its identity (repos are deleted and recreated under the same name, and renamed). The GitHub repository id, a decimal string, is. Migration `20261127100000_github_repo_id_expand` adds `repoId TEXT` to:
+A repository's name is not its identity (repos are deleted and recreated under the same name, and renamed). The GitHub repository id, a decimal string, is. Migration `20261130100000_github_repo_id_expand` adds `repoId TEXT` to:
 
 | Table | Index added |
 |---|---|

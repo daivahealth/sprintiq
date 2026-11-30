@@ -240,17 +240,7 @@ export function generationAt(t: RepoTimeline, at: Date): string {
   return t.generations[t.generations.length - 1].repoId;
 }
 
-/** One row the backfill assigned the latest generation although its raw events span several. */
-export interface RepairCollision {
-  table: string;
-  repoFullName: string;
-  /** `#{n}` (PR), `{sha}` (commit) or `{branch}@{sha}` (branch link) — the backfill report's key. */
-  key: string;
-  /** The generation the backfill gave the surviving row. */
-  assigned: string;
-}
-
-/** A stored raw event, reduced to what matching it to a collision needs. */
+/** A stored raw event, reduced to what placing it on a row needs. */
 export interface RepairRawEvent {
   id: string;
   repo: string;
@@ -264,104 +254,112 @@ export interface RepairRawEvent {
   reviewIds: string[];
 }
 
+export type RepairTable =
+  'code_pull_request' | 'code_commit' | 'code_commit_branch';
+
+/**
+ * The row key a raw event projects onto, without the repo id: `#{n}` (PR),
+ * `{sha}` (commit) or `{branch}@{sha}` (branch link). Null for any other
+ * event (audit-log, Copilot). A PR-harvested commit also carries pr_number;
+ * it is placed by its event type, as a commit.
+ */
+export function repairRowKey(
+  e: Pick<RepairRawEvent, 'eventType' | 'pr' | 'sha' | 'ref'>,
+): { table: RepairTable; key: string } | null {
+  if (/^code\.pull_request\./.test(e.eventType) && e.pr)
+    return { table: 'code_pull_request', key: `#${e.pr}` };
+  if (e.eventType === 'code.commit.pushed' && e.sha)
+    return { table: 'code_commit', key: e.sha };
+  if (e.eventType === 'code.commit.branch_observed' && e.sha && e.ref)
+    return { table: 'code_commit_branch', key: `${e.ref}@${e.sha}` };
+  return null;
+}
+
+/** `{table}|{repoId}|{key}` — how existing rows are passed to `planRepair`. */
+export const repairRowId = (
+  table: RepairTable,
+  repoId: string,
+  key: string,
+): string => `${table}|${repoId}|${key}`;
+
 export interface RepairPlan {
   /** Raw events to re-publish with `{ repoId }`, in `occurredAt` order. */
   replays: {
     rawEventId: string;
     repoId: string;
     repoFullName: string;
-    table: string;
+    table: RepairTable;
     key: string;
   }[];
-  /** Review rows that belong to an older generation's PR, per generation. */
+  /** Review rows that belong to a restored PR, per repo generation. */
   reviewMoves: {
     repoFullName: string;
     repoId: string;
     externalIds: string[];
   }[];
-  /** Collisions with no older-generation raw event: nothing to restore from. */
-  unmatched: RepairCollision[];
-}
-
-const PR_EVENT = /^code\.pull_request\./;
-
-function rawMatches(c: RepairCollision, e: RepairRawEvent): boolean {
-  if (e.repo !== c.repoFullName) return false;
-  switch (c.table) {
-    case 'code_pull_request':
-      return PR_EVENT.test(e.eventType) && `#${e.pr}` === c.key;
-    case 'code_commit':
-      return e.eventType === 'code.commit.pushed' && e.sha === c.key;
-    case 'code_commit_branch':
-      return (
-        e.eventType === 'code.commit.branch_observed' &&
-        `${e.ref}@${e.sha}` === c.key
-      );
-    default:
-      return false;
-  }
 }
 
 /**
  * The repair of rows a recreated repo overwrote (ADR-0015). Before repo ids,
- * `athmahealth/cssd` PR #1 of the destroyed repo and PR #1 of its recreation
- * were one row: the later repo's events overwrote it. The backfill gave that
- * row the latest generation and listed it as a collision. Restoring the older
- * PR means re-publishing ITS raw events — the ones collected while the older
- * generation held the name — with that generation's id, so the projector
- * writes a separate row. Pure: the CLI (`--repair`) reads and replays.
+ * PR #1 of the destroyed `athmahealth/cssd` and PR #1 of its recreation were
+ * one row: the later repo's events overwrote it, and the backfill gave the
+ * survivor the latest generation. The older PR is not lost — its raw events
+ * are kept. A raw event whose generation (the repo that held the name when it
+ * was collected) has no row for its key is replayed with that generation's
+ * id, so the projector writes the missing row. Every such event is replayed,
+ * oldest first, so the row ends in its latest state.
  *
- * Reviews are written with `skipDuplicates` on GitHub's global review id, so a
- * replay cannot move one; `reviewMoves` lists the review ids an older
- * generation's PR events carried, for the CLI to re-point.
+ * Derived from the data, not from a report: re-running after a repair finds
+ * the rows present and plans nothing. Pure — the CLI (`--repair`) reads and
+ * replays.
+ *
+ * Reviews are written with `skipDuplicates` on GitHub's global review id, so
+ * a replay cannot move one; `reviewMoves` lists the review ids a restored
+ * PR's events carried, for the CLI to re-point.
  */
 export function planRepair(
-  collisions: RepairCollision[],
   timelines: Map<string, RepoTimeline>,
   raw: RepairRawEvent[],
+  existing: Set<string>,
 ): RepairPlan {
   const replays: (RepairPlan['replays'][number] & { at: number })[] = [];
-  const seen = new Set<string>();
   const reviews = new Map<string, Set<string>>(); // `${name}|${repoId}` → ids
-  const unmatched: RepairCollision[] = [];
-  for (const c of collisions) {
-    const t = timelines.get(c.repoFullName);
-    if (!t) {
-      unmatched.push(c);
-      continue;
+  for (const e of raw) {
+    const t = timelines.get(e.repo);
+    const row = repairRowKey(e);
+    if (!t || !row) continue;
+    const repoId = generationAt(t, e.collectedAt);
+    if (isLegacyRepoId(repoId)) continue;
+    if (existing.has(repairRowId(row.table, repoId, row.key))) continue;
+    replays.push({
+      rawEventId: e.id,
+      repoId,
+      repoFullName: e.repo,
+      table: row.table,
+      key: row.key,
+      at: e.occurredAt.getTime(),
+    });
+    if (row.table === 'code_pull_request' && e.reviewIds.length) {
+      const k = `${e.repo}|${repoId}`;
+      const ids = reviews.get(k) ?? new Set<string>();
+      for (const id of e.reviewIds) ids.add(id);
+      reviews.set(k, ids);
     }
-    let found = false;
-    for (const e of raw) {
-      if (!rawMatches(c, e)) continue;
-      const repoId = generationAt(t, e.collectedAt);
-      if (repoId === c.assigned) continue;
-      found = true;
-      if (!seen.has(e.id)) {
-        seen.add(e.id);
-        replays.push({
-          rawEventId: e.id,
-          repoId,
-          repoFullName: c.repoFullName,
-          table: c.table,
-          key: c.key,
-          at: e.occurredAt.getTime(),
-        });
-      }
-      if (c.table === 'code_pull_request' && e.reviewIds.length) {
-        const k = `${c.repoFullName}|${repoId}`;
-        const ids = reviews.get(k) ?? new Set<string>();
-        for (const id of e.reviewIds) ids.add(id);
-        reviews.set(k, ids);
-      }
-    }
-    if (!found) unmatched.push(c);
   }
+  replays.sort(
+    (a, b) => a.at - b.at || a.rawEventId.localeCompare(b.rawEventId),
+  );
   return {
-    replays: replays.sort((a, b) => a.at - b.at).map(({ at: _at, ...r }) => r),
+    replays: replays.map((r) => ({
+      rawEventId: r.rawEventId,
+      repoId: r.repoId,
+      repoFullName: r.repoFullName,
+      table: r.table,
+      key: r.key,
+    })),
     reviewMoves: [...reviews].map(([k, ids]) => {
       const [repoFullName, repoId] = k.split('|');
       return { repoFullName, repoId, externalIds: [...ids].sort() };
     }),
-    unmatched,
   };
 }

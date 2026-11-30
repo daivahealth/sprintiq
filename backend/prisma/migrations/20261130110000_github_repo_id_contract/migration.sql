@@ -1,5 +1,5 @@
 -- ADR-0015 contract: GitHub repository id is the identity of GitHub data.
--- Requires the 20261127100000 expand migration AND a completed backfill:
+-- Requires the 20261130100000 expand migration AND a completed backfill:
 --   npm run github:repo-identity -- --tenant <t> --merge-aliases --apply
 -- The guard refuses (nothing is changed) while any row is still NULL or any
 -- (tenantId, repoId, key) group is duplicated (an un-merged renamed repo).

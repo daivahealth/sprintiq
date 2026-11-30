@@ -24,7 +24,7 @@ Everything GitHub-sourced is keyed on the name. `code_pull_request` is unique on
 2. **`legacy:{repoFullName}` only for a confirmed-unresolvable repository.** A name whose lookup is a clean 404, whose organisation's audit log was read and holds no entry for it, gets `legacy:{name}`. Anything less complete is blocked and left NULL, never guessed.
 3. **Raw events are never edited.** `collectors_raw_event` payloads stay as collected; A2 re-keys only the key column.
 4. **Expand, backfill, contract.** Three steps, so no step has to be atomic with a deploy:
-   - **A1, expand (implemented).** Nullable `repoId` columns and indexes (migration `20261127100000_github_repo_id_expand`); the collector resolves the id every poll and records it; envelopes carry it; a report-first script backfills history and merges renamed-repo duplicates. **Idempotency keys and unique constraints are unchanged.**
+   - **A1, expand (implemented).** Nullable `repoId` columns and indexes (migration `20261130100000_github_repo_id_expand`); the collector resolves the id every poll and records it; envelopes carry it; a report-first script backfills history and merges renamed-repo duplicates. **Idempotency keys and unique constraints are unchanged.**
    - **Backfill.** `npm run github:repo-identity` ([deployment/README.md §6.7](../deployment/README.md)). Required before A2.
    - **A2, contract (pending).** `repoId` NOT NULL, unique keys and idempotency keys move to the id (`github:{repoId}:pr:{n}:{eventType}`), `repoFullName` demoted to a label. Precondition: no `repoId IS NULL` row in any of the six row tables.
 
