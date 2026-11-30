@@ -273,6 +273,10 @@ export interface ConnectionSyncStatus {
   /** Why the last pass didn't reach the source, if it didn't. */
   lastError: string | null;
   lastErrorAt: string | null;
+  /** status `deleted` (ADR-0016): destroyed on GitHub — when, by whom, and the audit entry that proved it. */
+  deletedAt: string | null;
+  deletedBy: string | null;
+  deletionAuditEventId: string | null;
 }
 export interface SyncRunHistoryEntry {
   id: string;

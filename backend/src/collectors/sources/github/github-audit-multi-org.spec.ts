@@ -16,7 +16,9 @@ function setup() {
   const audit = { listGitPushes: jest.fn() };
   const client = {
     listHeadRefs: jest.fn(),
-    getDefaultBranch: jest.fn().mockResolvedValue({ name: 'master' }),
+    getDefaultBranch: jest
+      .fn()
+      .mockResolvedValue({ id: '1001', name: 'master' }),
     compareAll: jest.fn(),
     listBranchCommits: jest
       .fn()
@@ -376,7 +378,7 @@ describe('first seeding reads branch history for an added org (ADR-0013 amendmen
     const s = setup();
     seedTenant(s.prisma, 't1', ['athmahealth/ehr']);
     seedOrg(s.prisma, 't1', 'NHWebsite', ['NHWebsite/site'], { values });
-    s.client.getDefaultBranch.mockResolvedValue({ name: 'main' });
+    s.client.getDefaultBranch.mockResolvedValue({ id: '1001', name: 'main' });
     s.client.listHeadRefs.mockResolvedValue({ tips: TIPS });
     return s;
   }

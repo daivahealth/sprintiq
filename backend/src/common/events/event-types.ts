@@ -12,6 +12,8 @@ export const EventTypes = {
   CODE_PUSH_OBSERVED: 'code.push.observed',
   /** A commit was found on a branch (branch tracking, ingest mode only). */
   CODE_COMMIT_BRANCH_OBSERVED: 'code.commit.branch_observed',
+  /** A repository lifecycle entry from the org audit log (ADR-0016). */
+  CODE_REPO_LIFECYCLE: 'code.repo.lifecycle',
   // Copilot usage metrics (ADR-0012), from GitHub's org usage-metrics reports.
   CODE_COPILOT_USAGE_REPORTED: 'code.copilot.usage.reported',
   CODE_COPILOT_REPORT_DAY_COLLECTED: 'code.copilot.report_day.collected',

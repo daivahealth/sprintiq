@@ -1,3 +1,4 @@
+import { commitRef } from '../common/github-repo-ref';
 import { branchKey } from '../modules/code/code.service';
 
 /** One branch a developer committed to, merged or not (branch tracking). */
@@ -26,17 +27,25 @@ export const DEVELOPER_BRANCHES_CAP = 50;
 export function developerBranches(
   commits: {
     repoFullName: string;
+    repoId: string;
     sha: string;
     additions: number;
     deletions: number;
     committedAt: Date | null;
     authoredAt: Date;
   }[],
-  links: { repoFullName: string; branch: string; sha: string }[],
+  links: {
+    repoFullName: string;
+    repoId: string;
+    branch: string;
+    sha: string;
+  }[],
   prStatus: ReadonlyMap<string, 'merged' | 'open' | 'closed'>,
   cap: number = DEVELOPER_BRANCHES_CAP,
 ): { branches: DeveloperBranch[]; branchesTotal: number } {
-  const bySha = new Map(commits.map((c) => [`${c.repoFullName}@${c.sha}`, c]));
+  // By repo id (ADR-0015): a recreated repo can hold the same SHA as the
+  // repo it replaced, under the same name.
+  const bySha = new Map(commits.map((c) => [commitRef(c.repoId, c.sha), c]));
   const acc = new Map<
     string,
     {
@@ -48,7 +57,7 @@ export function developerBranches(
     }
   >();
   for (const l of links) {
-    const c = bySha.get(`${l.repoFullName}@${l.sha}`);
+    const c = bySha.get(commitRef(l.repoId, l.sha));
     if (!c) continue;
     const k = branchKey(l.repoFullName, l.branch);
     const at = c.committedAt ?? c.authoredAt;

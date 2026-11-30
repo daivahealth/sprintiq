@@ -1,16 +1,29 @@
 import { branchKey } from '../modules/code/code.service';
 import { developerBranches } from './developer-branches';
 
-const commit = (sha: string, at: string, additions = 10, deletions = 0) => ({
+const commit = (
+  sha: string,
+  at: string,
+  additions = 10,
+  deletions = 0,
+  repoId = '9001',
+) => ({
   repoFullName: 'acme/ehr',
+  repoId,
   sha,
   additions,
   deletions,
   committedAt: new Date(at),
   authoredAt: new Date(at),
 });
-const link = (sha: string, branch: string, repoFullName = 'acme/ehr') => ({
+const link = (
+  sha: string,
+  branch: string,
+  repoFullName = 'acme/ehr',
+  repoId = '9001',
+) => ({
   repoFullName,
+  repoId,
   branch,
   sha,
 });
@@ -70,13 +83,27 @@ describe('developerBranches', () => {
     expect(branchesTotal).toBe(5);
   });
 
+  it('pairs a commit with branch links of its own repo id only (ADR-0015)', () => {
+    // The same SHA in a deleted repo and in its same-name recreation.
+    const { branchesTotal, branches } = developerBranches(
+      [commit('a', '2026-10-14T05:00:00Z', 10, 0, '1359746320')],
+      [
+        link('a', 'old-branch', 'acme/ehr', '1359746320'),
+        link('a', 'new-branch', 'acme/ehr', '1446771523'),
+      ],
+      new Map(),
+    );
+    expect(branchesTotal).toBe(1);
+    expect(branches[0].branch).toBe('old-branch');
+  });
+
   it("ignores links to commits that are not this developer's", () => {
     const { branches, branchesTotal } = developerBranches(
       [commit('mine', '2026-10-14T05:00:00Z')],
       [
         link('mine', 'feat'),
         link('someone-else', 'feat'),
-        link('mine', 'feat', 'acme/other'),
+        link('mine', 'feat', 'acme/other', '9002'),
       ],
       new Map(),
     );

@@ -136,6 +136,19 @@ function graphqlGithub(state: {
       });
     }
 
+    if (query.includes('query RepoIdentity')) {
+      return jsonResponse({
+        data: {
+          rateLimit: RATE_LIMIT,
+          repository: {
+            databaseId: 1,
+            nameWithOwner: REPO,
+            isArchived: false,
+          },
+        },
+      });
+    }
+
     if (query.includes('query Pulls')) {
       const m = /commits\((first|last): (\d+)\)/.exec(query);
       const dir = m?.[1];
@@ -204,6 +217,9 @@ function restGithub(state: { prs: FakePr[] }): jest.Mock {
   return jest.fn(async (url: string) => {
     const u = new URL(url);
     const path = u.pathname.replace(`/repos/${REPO}`, '');
+    if (path === '') {
+      return ok({ id: 1, full_name: REPO, archived: false });
+    }
     if (path === '/pulls') {
       return ok(
         state.prs.map((pr) => ({
@@ -270,6 +286,7 @@ function connection(syncCursors: Record<string, unknown>): Connection {
     name: REPO,
     config: { repoFullName: REPO, backfillSince: '2026-06-01T00:00:00Z' },
     secretRef: 'GITHUB_TOKEN',
+    repoId: '1',
     webhookSecretRef: null,
     syncCursors,
     rateLimitState: {},
@@ -411,7 +428,7 @@ describe.each([
       .filter((e) => e.eventType === EventTypes.CODE_COMMIT_PUSHED)
       .map((e) => e.idempotencyKey);
     expect(new Set(keys).size).toBe(133);
-    expect(keys).toContain(`github:${REPO}:commit:c133`);
+    expect(keys).toContain(`github:1:commit:c133`);
   });
 
   it('re-polling an unchanged PR emits nothing new', async () => {

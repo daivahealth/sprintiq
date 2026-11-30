@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PullRequest } from '@prisma/client';
+import { prRef } from '../common/github-repo-ref';
 import { TenantContextService } from '../common/tenancy/tenant-context.service';
 import { istDateKey } from '../common/time';
 import { CorrelationService } from '../correlation/correlation.service';
@@ -319,8 +320,9 @@ function groupPullRequestsByRepo(
   return byRepo;
 }
 
+/** The PR's correlation ref, `{repoId}#{n}` (ADR-0015). */
 function pullRequestRef(pr: PullRequest): string {
-  return `${pr.repoFullName}#${pr.externalNumber}`;
+  return prRef(pr.repoId, pr.externalNumber);
 }
 
 function percentile(sortedAsc: number[], p: number): number | null {

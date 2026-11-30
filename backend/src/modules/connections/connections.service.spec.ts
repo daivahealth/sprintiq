@@ -124,6 +124,48 @@ describe('ConnectionsService (tenant isolation)', () => {
   });
 });
 
+describe('ConnectionsService.recordRepoGeneration (ADR-0015)', () => {
+  const prisma = {
+    connection: {
+      update: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
+  } as unknown as PrismaService;
+  const svc = new ConnectionsService(prisma);
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('first sighting fills repoId only while it is NULL and keeps sync progress', async () => {
+    await svc.recordRepoGeneration('c1', '99', null);
+
+    expect(prisma.connection.updateMany as jest.Mock).toHaveBeenCalledWith({
+      where: { id: 'c1', repoId: null },
+      data: { repoId: '99' },
+    });
+    expect(prisma.connection.update as jest.Mock).not.toHaveBeenCalled();
+  });
+
+  it('a changed id replaces repoId and clears sync progress', async () => {
+    await svc.recordRepoGeneration('c1', '99', '42');
+
+    const calls = (prisma.connection.update as jest.Mock).mock.calls;
+    expect(calls[0][0]).toEqual({
+      where: { id: 'c1' },
+      data: { repoId: '99' },
+    });
+    expect(calls[1][0]).toEqual(
+      expect.objectContaining({
+        where: { id: 'c1' },
+        data: expect.objectContaining({
+          syncCursors: {},
+          backfillCompletedAt: null,
+          collectedThroughAt: null,
+        }),
+      }),
+    );
+  });
+});
+
 describe('ConnectionsService.getSyncStatus', () => {
   const prisma = {
     connection: { findMany: jest.fn() },

@@ -30,6 +30,7 @@ function defaultCommits() {
   return Array.from({ length: 14 }, (_, i) => ({
     sha: `sha${i}`,
     repoFullName: 'org/act-api',
+    repoId: '7001',
     message: `ACT-1 change ${i}`,
     authorLogin: i % 2 === 0 ? 'alice' : 'bob',
     authorEmail: null,
@@ -72,6 +73,7 @@ function defaultPrs() {
   return [
     {
       repoFullName: 'org/act-api',
+      repoId: '7001',
       externalNumber: '1',
       authorLogin: 'alice',
       state: 'merged',
@@ -81,6 +83,7 @@ function defaultPrs() {
     },
     {
       repoFullName: 'org/act-api',
+      repoId: '7001',
       externalNumber: '2',
       authorLogin: 'bob',
       state: 'open',
@@ -137,7 +140,7 @@ describe('SprintHealthDetailService.commitActivity', () => {
     correlation = {
       prRefsByStoryId: jest
         .fn()
-        .mockResolvedValue(new Map([['story-1', ['org/act-api#1']]])),
+        .mockResolvedValue(new Map([['story-1', ['7001#1']]])),
     } as unknown as jest.Mocked<CorrelationService>;
 
     tenantContext = {
@@ -182,6 +185,7 @@ describe('SprintHealthDetailService.commitActivity', () => {
     const botCommit = {
       sha: 'sha-bot',
       repoFullName: 'org/act-api',
+      repoId: '7001',
       message: 'ACT-2 bump lodash',
       authorLogin: 'dependabot[bot]',
       authorEmail: null,
@@ -193,6 +197,7 @@ describe('SprintHealthDetailService.commitActivity', () => {
     const anonymizedCommit = {
       sha: 'sha-anon',
       repoFullName: 'org/act-api',
+      repoId: '7001',
       message: 'ACT-3 fix',
       authorLogin: '1a824967e10493200d5a7ee2d91b87',
       authorEmail: null,
@@ -256,6 +261,7 @@ describe('SprintHealthDetailService.commitActivity', () => {
     const commit = (sha: string, message: string, extra = {}) => ({
       sha,
       repoFullName: 'org/shared',
+      repoId: '7002',
       message,
       authorLogin: 'alice',
       authorEmail: null,
@@ -295,6 +301,7 @@ describe('SprintHealthDetailService.commitActivity', () => {
       code.branchesForCommits.mockResolvedValue([
         {
           repoFullName: 'org/shared',
+          repoId: '7002',
           branch: 'feature/ACT-2-login',
           sha: 'b',
           firstSeenAt: new Date('2026-08-01T00:00:00.000Z'),
@@ -324,12 +331,16 @@ describe('SprintHealthDetailService.commitActivity', () => {
       code.listCommitsPage.mockResolvedValue(
         page([
           commit('a', 'tidy up'),
-          commit('a', 'tidy up', { repoFullName: 'org/shared-copy' }),
+          commit('a', 'tidy up', {
+            repoFullName: 'org/shared-copy',
+            repoId: '7003',
+          }),
         ]),
       );
       code.branchesForCommits.mockResolvedValue([
         {
           repoFullName: 'org/shared-copy',
+          repoId: '7003',
           branch: 'ACT-3-fix',
           sha: 'a',
           firstSeenAt: new Date('2026-08-01T00:00:00.000Z'),
@@ -349,12 +360,14 @@ describe('SprintHealthDetailService.commitActivity', () => {
       code.branchesForCommits.mockResolvedValue([
         {
           repoFullName: 'org/shared',
+          repoId: '7002',
           branch: '4.61.x',
           sha: 'a',
           firstSeenAt: new Date('2026-08-01T00:00:00.000Z'),
         },
         {
           repoFullName: 'org/shared',
+          repoId: '7002',
           branch: '4.61.x-ACT-1-x',
           sha: 'a',
           firstSeenAt: new Date('2026-08-05T00:00:00.000Z'),
@@ -381,7 +394,7 @@ describe('SprintHealthDetailService.commitActivity', () => {
       const view = await service.commitActivity('42');
 
       expect(code.listPullRequestsByRefs).toHaveBeenCalledWith('t1', [
-        'org/act-api#1',
+        '7001#1',
       ]);
       expect(view?.prsRaised).toBe(2);
     });
@@ -494,6 +507,7 @@ function productivityCommits() {
   return PRODUCTIVITY_DEVS.map((d, i) => ({
     sha: `sha-${d.developer}`,
     repoFullName: 'org/act-api',
+    repoId: '7001',
     message: `ACT-1 ${d.developer} work`,
     authorLogin: d.developer,
     authorEmail: null,
@@ -508,6 +522,7 @@ function productivityPrs() {
   return PRODUCTIVITY_DEVS.flatMap((d) =>
     Array.from({ length: d.prsRaised }, (_, i) => ({
       repoFullName: 'org/act-api',
+      repoId: '7001',
       externalNumber: `${d.developer}-${i}`,
       authorLogin: d.developer,
       state: 'open',
@@ -522,6 +537,7 @@ function productivityReviews() {
   return PRODUCTIVITY_DEVS.flatMap((d) =>
     Array.from({ length: d.reviews }, (_, i) => ({
       repoFullName: 'org/act-api',
+      repoId: '7001',
       externalNumber: `${d.developer}-r${i}`,
       externalId: `${d.developer}-review-${i}`,
       reviewerLogin: d.developer,
@@ -619,7 +635,7 @@ describe('SprintHealthDetailService.productivity', () => {
     correlation = {
       prRefsByStoryId: jest
         .fn()
-        .mockResolvedValue(new Map([['story-1', ['org/act-api#1']]])),
+        .mockResolvedValue(new Map([['story-1', ['7001#1']]])),
     } as unknown as jest.Mocked<CorrelationService>;
 
     tenantContext = {
@@ -690,6 +706,7 @@ describe('SprintHealthDetailService.productivity', () => {
   it('excludes bots and deprovisioned accounts from the table entirely', async () => {
     const botPrs = Array.from({ length: 20 }, (_, i) => ({
       repoFullName: 'org/act-api',
+      repoId: '7001',
       externalNumber: `bot-${i}`,
       authorLogin: 'dependabot[bot]',
       state: 'open',
@@ -930,7 +947,7 @@ describe('SprintHealthDetailService.qualityCheck', () => {
     correlation = {
       prRefsByStoryId: jest
         .fn()
-        .mockResolvedValue(new Map([['story-1', ['org/act-api#1']]])),
+        .mockResolvedValue(new Map([['story-1', ['7001#1']]])),
     } as unknown as jest.Mocked<CorrelationService>;
 
     tenantContext = {
@@ -1192,7 +1209,7 @@ describe('SprintHealthDetailService.qualityCheck when nothing has been released'
     correlation = {
       prRefsByStoryId: jest
         .fn()
-        .mockResolvedValue(new Map([['story-1', ['org/act-api#1']]])),
+        .mockResolvedValue(new Map([['story-1', ['7001#1']]])),
     } as unknown as jest.Mocked<CorrelationService>;
 
     tenantContext = {
@@ -1273,7 +1290,7 @@ describe('SprintHealthDetailService.checkIns', () => {
     correlation = {
       prRefsByStoryId: jest
         .fn()
-        .mockResolvedValue(new Map([['story-1', ['org/act-api#1']]])),
+        .mockResolvedValue(new Map([['story-1', ['7001#1']]])),
     } as unknown as jest.Mocked<CorrelationService>;
 
     tenantContext = {
@@ -1701,7 +1718,7 @@ describe('SprintHealthDetailService.releaseCandidates', () => {
     correlation = {
       prRefsByStoryId: jest
         .fn()
-        .mockResolvedValue(new Map([['story-1', ['org/act-api#1']]])),
+        .mockResolvedValue(new Map([['story-1', ['7001#1']]])),
     } as unknown as jest.Mocked<CorrelationService>;
 
     tenantContext = {

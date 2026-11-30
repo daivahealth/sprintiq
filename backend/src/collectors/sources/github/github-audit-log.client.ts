@@ -1,5 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { isGithubApiUrl, nextLinkUrl, redactUrl } from './github-link';
+import {
+  REPO_LIFECYCLE_ACTIONS,
+  RepoLifecycleRecord,
+  toLifecycleRecord,
+} from './repo-lifecycle';
 
 /**
  * One `git.push` from the org audit log (spec F2). Only fields seen in the live
@@ -19,10 +24,10 @@ export interface GitPushAuditEvent {
   transportProtocolName?: string;
 }
 
-export type AuditFetchResult =
+export type AuditFetchResultOf<T> =
   | {
       status: 'complete';
-      events: GitPushAuditEvent[];
+      events: T[];
       pages: number;
       nextTraversals: number;
       rateLimitRemaining?: number;
@@ -33,6 +38,8 @@ export type AuditFetchResult =
       message: string;
       resumeAt?: Date;
     };
+
+export type AuditFetchResult = AuditFetchResultOf<GitPushAuditEvent>;
 
 interface HeaderBag {
   get(name: string): string | null;
@@ -47,6 +54,24 @@ export function buildAuditLogUrl(
   const iso = windowFrom.toISOString().replace(/\.\d{3}Z$/, '+00:00');
   const phrase = encodeURIComponent(`action:git.push created:>=${iso}`);
   return `https://api.github.com/orgs/${encodeURIComponent(org)}/audit-log?include=git&phrase=${phrase}&order=desc&per_page=${pageSize}`;
+}
+
+/**
+ * Repository lifecycle entries (ADR-0016), newest first. `since` bounds the
+ * window; null reads everything the log still holds. Unlike git events these
+ * are not limited to the 7-day git retention.
+ */
+export function buildLifecycleAuditLogUrl(
+  org: string,
+  since: Date | null,
+  pageSize: number,
+): string {
+  const actions = REPO_LIFECYCLE_ACTIONS.map((a) => `action:${a}`).join(' ');
+  const window = since
+    ? ` created:>=${since.toISOString().replace(/\.\d{3}Z$/, '+00:00')}`
+    : '';
+  const phrase = encodeURIComponent(`${actions}${window}`);
+  return `https://api.github.com/orgs/${encodeURIComponent(org)}/audit-log?phrase=${phrase}&order=desc&per_page=${pageSize}`;
 }
 
 /**
@@ -111,15 +136,45 @@ function toEvent(raw: Record<string, unknown>): GitPushAuditEvent | undefined {
 export class GithubAuditLogClient {
   private readonly logger = new Logger(GithubAuditLogClient.name);
 
-  async listGitPushes(
+  listGitPushes(
     org: string,
     token: string,
     windowFrom: Date,
     pageSize: number,
     maxPages: number,
   ): Promise<AuditFetchResult> {
-    const events: GitPushAuditEvent[] = [];
-    let url: string | undefined = buildAuditLogUrl(org, windowFrom, pageSize);
+    return this.walk(
+      buildAuditLogUrl(org, windowFrom, pageSize),
+      token,
+      maxPages,
+      toEvent,
+    );
+  }
+
+  /** Repository lifecycle entries since `since` (ADR-0016). Same all-or-nothing contract. */
+  listRepoLifecycle(
+    org: string,
+    token: string,
+    since: Date | null,
+    pageSize: number,
+    maxPages: number,
+  ): Promise<AuditFetchResultOf<RepoLifecycleRecord>> {
+    return this.walk(
+      buildLifecycleAuditLogUrl(org, since, pageSize),
+      token,
+      maxPages,
+      (raw) => toLifecycleRecord(raw) ?? undefined,
+    );
+  }
+
+  private async walk<T>(
+    first: string,
+    token: string,
+    maxPages: number,
+    parse: (raw: Record<string, unknown>) => T | undefined,
+  ): Promise<AuditFetchResultOf<T>> {
+    const events: T[] = [];
+    let url: string | undefined = first;
     let pages = 0;
     let rateLimitRemaining: number | undefined;
 
@@ -177,7 +232,7 @@ export class GithubAuditLogClient {
       const body = (await res.json()) as unknown;
       pages++;
       for (const raw of Array.isArray(body) ? body : []) {
-        const e = toEvent(raw as Record<string, unknown>);
+        const e = parse(raw as Record<string, unknown>);
         if (e) events.push(e);
       }
       const remaining = Number(res.headers.get('x-ratelimit-remaining') ?? NaN);

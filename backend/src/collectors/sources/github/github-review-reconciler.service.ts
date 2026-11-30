@@ -210,6 +210,7 @@ export class GithubReviewReconcilerService {
             tenantId,
             connectionId: pr.connectionId,
             repoFullName: pr.repoFullName,
+            repoId: pr.repoId,
             externalNumber: pr.externalNumber,
             externalId: r.externalId,
             reviewerLogin: r.reviewerLogin ?? null,

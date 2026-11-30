@@ -7,6 +7,7 @@ import type {
   GithubPullDetail,
   GithubPullReviews,
   GithubRepo,
+  GithubRepoIdentity,
   GithubReviewComments,
 } from './github.client';
 
@@ -63,6 +64,12 @@ export interface GithubSourceClient {
     since: string,
     perPage?: number,
   ): Promise<GithubPage<GithubCommit>>;
+
+  /** The repository's GitHub id, resolved every poll (ADR-0015). */
+  getRepoIdentity(
+    repoFullName: string,
+    token: string,
+  ): Promise<GithubRepoIdentity>;
 
   listOrgReposPage(
     org: string,

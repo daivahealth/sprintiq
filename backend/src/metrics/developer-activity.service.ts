@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { prRef } from '../common/github-repo-ref';
 import { TenantContextService } from '../common/tenancy/tenant-context.service';
 import {
   istDateKey,
@@ -1041,6 +1042,7 @@ export class DeveloperActivityService {
           where: { tenantId, ...repoFilter, state: 'open' },
           select: {
             repoFullName: true,
+            repoId: true,
             externalNumber: true,
             title: true,
             authorLogin: true,
@@ -1063,6 +1065,7 @@ export class DeveloperActivityService {
           },
           select: {
             repoFullName: true,
+            repoId: true,
             externalNumber: true,
             reviewerLogin: true,
             isBot: true,
@@ -1073,8 +1076,10 @@ export class DeveloperActivityService {
       ],
     );
 
-    const prKey = (r: { repoFullName: string; externalNumber: string }) =>
-      `${r.repoFullName}#${r.externalNumber}`;
+    // Keyed by repo id (ADR-0015): a deleted repo and its same-name
+    // recreation each have their own PR #n.
+    const prKey = (r: { repoId: string; externalNumber: string }) =>
+      prRef(r.repoId, r.externalNumber);
     const personOf = (login: string) => index.byLogin.get(login) ?? login;
     // Automation is not a colleague whose change is waiting on the team, and
     // an entity an admin has ruled is not a person is the same judgement made
@@ -1124,8 +1129,8 @@ export class DeveloperActivityService {
         : this.prisma.prReview.findMany({
             where: {
               tenantId,
-              repoFullName: {
-                in: [...new Set(queuePrs.map((p) => p.repoFullName))],
+              repoId: {
+                in: [...new Set(queuePrs.map((p) => p.repoId))],
               },
               externalNumber: {
                 in: [...new Set(queuePrs.map((p) => p.externalNumber))],
@@ -1133,6 +1138,7 @@ export class DeveloperActivityService {
             },
             select: {
               repoFullName: true,
+              repoId: true,
               externalNumber: true,
               reviewerLogin: true,
               isBot: true,
@@ -1143,8 +1149,8 @@ export class DeveloperActivityService {
         : this.prisma.pullRequest.findMany({
             where: {
               tenantId,
-              repoFullName: {
-                in: [...new Set(windowReviews.map((r) => r.repoFullName))],
+              repoId: {
+                in: [...new Set(windowReviews.map((r) => r.repoId))],
               },
               externalNumber: {
                 in: [...new Set(windowReviews.map((r) => r.externalNumber))],
@@ -1152,6 +1158,7 @@ export class DeveloperActivityService {
             },
             select: {
               repoFullName: true,
+              repoId: true,
               externalNumber: true,
               authorLogin: true,
             },
@@ -1255,7 +1262,7 @@ export class DeveloperActivityService {
       }
       if (!shown(person)) continue;
       waiting.push({
-        ref: key,
+        ref: `${pr.repoFullName}#${pr.externalNumber}`, // display label, not a key
         repo: pr.repoFullName,
         number: pr.externalNumber,
         title: pr.title,

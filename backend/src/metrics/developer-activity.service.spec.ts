@@ -1122,6 +1122,7 @@ describe('Engineering Activity shows tracked developers only (2026-10-27)', () =
 
     type OpenPr = {
       repoFullName: string;
+      repoId: string;
       externalNumber: string;
       title: string;
       authorLogin: string | null;
@@ -1132,6 +1133,7 @@ describe('Engineering Activity shows tracked developers only (2026-10-27)', () =
     };
     type Review = {
       repoFullName: string;
+      repoId: string;
       externalNumber: string;
       reviewerLogin: string | null;
       isBot: boolean;
@@ -1143,6 +1145,7 @@ describe('Engineering Activity shows tracked developers only (2026-10-27)', () =
       overrides: Partial<OpenPr> = {},
     ): OpenPr => ({
       repoFullName: 'org/repo',
+      repoId: '1001',
       externalNumber: n,
       title: `PR ${n}`,
       authorLogin: author,
@@ -1154,6 +1157,7 @@ describe('Engineering Activity shows tracked developers only (2026-10-27)', () =
     });
     const review = (n: string, reviewer: string, isBot = false): Review => ({
       repoFullName: 'org/repo',
+      repoId: '1001',
       externalNumber: n,
       reviewerLogin: reviewer,
       isBot,
@@ -1243,6 +1247,20 @@ describe('Engineering Activity shows tracked developers only (2026-10-27)', () =
       // A person's oldest wait is the range's too: the July PR is not it.
       const asha = view.reviewLoad.find((r) => r.developer === 'asha');
       expect(asha?.oldestWaitingHours).toBe(168);
+    });
+
+    it("a review on a deleted repo's PR does not review its same-name, same-number successor (ADR-0015)", async () => {
+      const view = await prStatusOf([], {
+        openPrs: [
+          open('1', 'asha', { repoId: '1359746320' }),
+          open('1', 'asha', { repoId: '1446771523' }),
+        ],
+        openReviews: [{ ...review('1', 'ravi'), repoId: '1359746320' }],
+      });
+      expect(view.totals.open).toBe(2);
+      expect(view.totals.neverReviewed).toBe(1);
+      // The API still labels the PR by name.
+      expect(view.waiting.map((w) => w.ref)).toEqual(['org/repo#1']);
     });
 
     it('no tracked subset while nobody is tracked', async () => {

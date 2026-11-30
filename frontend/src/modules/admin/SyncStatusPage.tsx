@@ -126,10 +126,26 @@ function sourceLabel(sourceSystem: string): string {
 function ConnectionRow({ c }: { c: ConnectionSyncStatus }) {
   const isRateLimited = Boolean(c.rateLimitedUntil);
   const syncNow = useSyncNow();
+  // Retired by the repository lifecycle (ADR-0016): explained, not broken, and
+  // no longer collected — so neither a progress badge nor "Sync now" applies.
+  const retired = c.status === "deleted" || c.status === "moved";
   return (
     <TableBodyRow hoverable={false}>
       <td className="py-2.5 pr-4 font-medium text-fg-secondary">
         {c.name}
+        {c.status === "deleted" && (
+          <span className="mt-0.5 block text-xs font-normal text-fg-subtle">
+            Repository destroyed on GitHub
+            {c.deletedAt ? ` ${timeAgo(c.deletedAt)}` : ""}
+            {c.deletedBy ? ` by ${c.deletedBy}` : ""} (org audit log). Collection
+            stopped; it no longer holds back the digest.
+          </span>
+        )}
+        {c.status === "moved" && (
+          <span className="mt-0.5 block text-xs font-normal text-fg-subtle">
+            Renamed or transferred on GitHub; another connection collects it now.
+          </span>
+        )}
         {c.lastError && (
           <span
             className="mt-0.5 block text-xs font-normal text-danger-fg"
@@ -165,7 +181,11 @@ function ConnectionRow({ c }: { c: ConnectionSyncStatus }) {
       <td className="py-2.5 pr-4">
         {/* Failure outranks progress: a connection that can't reach the source
             isn't "backfilling", it's stuck. */}
-        {c.lastError ? (
+        {c.status === "deleted" ? (
+          <Badge tone="neutral">deleted on GitHub</Badge>
+        ) : c.status === "moved" ? (
+          <Badge tone="neutral">moved</Badge>
+        ) : c.lastError ? (
           <Badge tone="bad">failing</Badge>
         ) : isRateLimited ? (
           <Badge tone="warn">rate-limited</Badge>
@@ -176,7 +196,7 @@ function ConnectionRow({ c }: { c: ConnectionSyncStatus }) {
         )}
       </td>
       <td className="py-2.5">
-        {c.syncRequestedAt ? (
+        {retired ? null : c.syncRequestedAt ? (
           <span className="text-xs text-fg-faint">queued…</span>
         ) : (
           <Button

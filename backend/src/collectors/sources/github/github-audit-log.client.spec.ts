@@ -1,6 +1,7 @@
 import {
   GithubAuditLogClient,
   buildAuditLogUrl,
+  buildLifecycleAuditLogUrl,
   classifyForbidden,
 } from './github-audit-log.client';
 
@@ -205,5 +206,67 @@ describe('GithubAuditLogClient.listGitPushes', () => {
     const r = await client.listGitPushes('acme', 'tok', from, 100, 200);
     if (r.status === 'complete')
       expect(r.events.map((e) => e.documentId)).toEqual(['ok']);
+  });
+});
+
+describe('repository lifecycle (ADR-0016)', () => {
+  it('asks for every lifecycle action, newest first, from the window start', () => {
+    const url = buildLifecycleAuditLogUrl(
+      'athmahealth',
+      new Date('2026-11-29T00:00:00.000Z'),
+      100,
+    );
+    const phrase = decodeURIComponent(
+      new URL(url).searchParams.get('phrase') ?? '',
+    );
+    expect(phrase).toBe(
+      'action:repo.create action:repo.destroy action:repo.rename action:repo.transfer action:repo.archived action:repo.unarchived created:>=2026-11-29T00:00:00+00:00',
+    );
+    expect(url).toContain('order=desc');
+    expect(buildLifecycleAuditLogUrl('athmahealth', null, 100)).not.toContain(
+      'created',
+    );
+  });
+
+  it('pages to completion and keeps only lifecycle fields', async () => {
+    const entry = (id: string, action: string) => ({
+      '@timestamp': 1764396000000,
+      _document_id: id,
+      action,
+      repo: 'athmahealth/aprm-app',
+      repo_id: 1399417367,
+      org: 'athmahealth',
+      actor: 'admin1',
+      hashed_token: 'SECRET',
+    });
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(
+        res({
+          headers: { link: NEXT('c1') },
+          body: [entry('d1', 'repo.destroy'), entry('x', 'repo.access')],
+        }) as never,
+      )
+      .mockResolvedValueOnce(
+        res({ body: [entry('d0', 'repo.create')] }) as never,
+      );
+    try {
+      const out = await new GithubAuditLogClient().listRepoLifecycle(
+        'athmahealth',
+        'tok',
+        null,
+        100,
+        5,
+      );
+      expect(out.status).toBe('complete');
+      if (out.status !== 'complete') return;
+      expect(out.events.map((e) => [e.documentId, e.action])).toEqual([
+        ['d1', 'repo.destroy'],
+        ['d0', 'repo.create'],
+      ]);
+      expect(JSON.stringify(out.events)).not.toContain('SECRET');
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

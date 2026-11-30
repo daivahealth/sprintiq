@@ -35,6 +35,14 @@ export interface ConnectionSyncStatus {
    */
   lastError: string | null;
   lastErrorAt: Date | null;
+  /**
+   * Set when status is `deleted` (ADR-0016): the repository was destroyed on
+   * GitHub — when, by whom (GitHub login), and the org audit-log entry that
+   * proved it. Collection stopped; the connection no longer blocks the digest.
+   */
+  deletedAt: Date | null;
+  deletedBy: string | null;
+  deletionAuditEventId: string | null;
 }
 
 export interface SyncRunHistoryEntry {
@@ -175,6 +183,8 @@ export interface CreateConnectionInput {
   config?: Record<string, unknown>;
   secretRef?: string;
   webhookSecretRef?: string;
+  /** GitHub repository id (ADR-0015); decimal string. */
+  repoId?: string;
 }
 
 /**
@@ -199,6 +209,7 @@ export class ConnectionsService {
         config: (input.config ?? {}) as Prisma.InputJsonValue,
         secretRef: input.secretRef,
         webhookSecretRef: input.webhookSecretRef,
+        repoId: input.repoId ?? null,
         syncCursors: {},
         rateLimitState: {},
         status: 'active',
@@ -590,6 +601,9 @@ export class ConnectionsService {
         rateLimitedUntil,
         lastError: c.lastError,
         lastErrorAt: c.lastErrorAt,
+        deletedAt: c.deletedAt,
+        deletedBy: c.deletedBy,
+        deletionAuditEventId: c.deletionAuditEventId,
       };
     });
 
@@ -777,6 +791,31 @@ export class ConnectionsService {
    * `/rebackfill`, and a Configuration save that changes the repo, site,
    * project or window (`ConfigurationsService.syncConnection`).
    */
+  /**
+   * The connection's repo id changed: GitHub now serves a different repository
+   * under this name (deleted and recreated). The new repo shares nothing with
+   * the old one, so its walk starts from scratch; the old repo's rows keep the
+   * old id (ADR-0015).
+   */
+  async recordRepoGeneration(
+    connectionId: string,
+    repoId: string,
+    previousRepoId: string | null,
+  ): Promise<void> {
+    if (previousRepoId === null) {
+      await this.prisma.connection.updateMany({
+        where: { id: connectionId, repoId: null },
+        data: { repoId },
+      });
+      return;
+    }
+    await this.prisma.connection.update({
+      where: { id: connectionId },
+      data: { repoId },
+    });
+    await this.clearSyncProgress(connectionId);
+  }
+
   async clearSyncProgress(id: string): Promise<void> {
     await this.prisma.connection.update({
       where: { id },
@@ -840,6 +879,7 @@ export class ConnectionsService {
       secretRef?: string;
       webhookSecretRef?: string;
       status: string;
+      repoId?: string;
     },
   ): Promise<void> {
     await this.prisma.connection.update({
@@ -851,9 +891,108 @@ export class ConnectionsService {
         status: input.status,
       },
     });
+    // Fill repoId only where it is still NULL; a different existing value is a
+    // new repo generation and is handled separately (ADR-0015). `id` is
+    // already tenant-specific.
+    if (input.repoId) {
+      await this.prisma.connection.updateMany({
+        where: { id, repoId: null },
+        data: { repoId: input.repoId },
+      });
+    }
   }
 
   async setStatus(id: string, status: string): Promise<void> {
     await this.prisma.connection.update({ where: { id }, data: { status } });
+  }
+
+  /**
+   * Retires a connection whose repository was confirmed destroyed on GitHub
+   * (ADR-0016): status `deleted`, so it is no longer polled and no longer
+   * counts as a failing connection (the digest gate reads active ones only),
+   * with who deleted it, when, and the audit entry that proved it. The
+   * failure the 404 left is cleared — the connection is explained, not broken.
+   */
+  async markRepoDeleted(
+    id: string,
+    deletion: {
+      deletedAt: Date;
+      deletedBy: string | null;
+      auditDocumentId: string;
+    },
+  ): Promise<void> {
+    await this.prisma.connection.update({
+      where: { id },
+      data: {
+        status: 'deleted',
+        deletedAt: deletion.deletedAt,
+        deletedBy: deletion.deletedBy,
+        deletionAuditEventId: deletion.auditDocumentId,
+        lastError: null,
+        lastErrorAt: null,
+        syncRequestedAt: null,
+      },
+    });
+  }
+
+  /**
+   * Deleted GitHub connections of one repository name (case-insensitive),
+   * tenant-scoped — the ones a recreation of that name brings back.
+   */
+  async findDeletedGithubByRepoName(
+    tenantId: string,
+    repoFullName: string,
+  ): Promise<Connection[]> {
+    const rows = await this.prisma.connection.findMany({
+      where: { tenantId, sourceSystem: 'github', status: 'deleted' },
+    });
+    const want = repoFullName.toLowerCase();
+    return rows.filter(
+      (c) =>
+        (
+          (c.config as { repoFullName?: string } | null)?.repoFullName ?? c.name
+        ).toLowerCase() === want,
+    );
+  }
+
+  /**
+   * Brings a deleted connection back when its name is recreated (ADR-0016).
+   * The stored `repoId` is left as it was: the next poll sees GitHub's new id
+   * and restarts the walk on the new repository (ADR-0015 `regenerated`).
+   */
+  async reactivateDeletedRepo(id: string): Promise<void> {
+    await this.prisma.connection.updateMany({
+      where: { id, status: 'deleted' },
+      data: {
+        status: 'active',
+        deletedAt: null,
+        deletedBy: null,
+        deletionAuditEventId: null,
+      },
+    });
+  }
+
+  /**
+   * Points a connection at its repository's new name after a rename or
+   * transfer (ADR-0016). Collected rows keep the name they were collected
+   * under; the repo id keeps them one repository (ADR-0015).
+   */
+  async renameRepo(id: string, repoFullName: string): Promise<void> {
+    const row = await this.prisma.connection.findUniqueOrThrow({
+      where: { id },
+      select: { config: true },
+    });
+    await this.prisma.connection.update({
+      where: { id },
+      data: {
+        name: repoFullName,
+        config: {
+          ...((row.config ?? {}) as Record<string, unknown>),
+          repoFullName,
+        } as Prisma.InputJsonValue,
+        lastError: null,
+        lastErrorAt: null,
+      },
+    });
   }
 }

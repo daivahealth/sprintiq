@@ -17,7 +17,11 @@ import { CanonicalEnvelope } from '../ingestion/canonical-envelope';
  * and report as freshly synced on every dashboard while its data stood still.
  */
 export type PollSkipReason =
-  'rate-limited' | 'no-credential' | 'not-configured';
+  | 'rate-limited'
+  | 'no-credential'
+  | 'not-configured'
+  /** The repository was confirmed destroyed on GitHub; the connection is retired (ADR-0016). */
+  | 'repo-deleted';
 
 /** What one `poll()` pass established, beyond the events it collected. */
 export interface PollResult {
@@ -88,6 +92,11 @@ export interface PollOptions {
    * actually share.
    */
   peersDue?: number;
+  /**
+   * Set on the one re-poll after a connection was moved to its repository's
+   * new name (ADR-0016), so a second unexplained 404 cannot move it again.
+   */
+  afterMove?: boolean;
 }
 
 export interface SourceCollector {

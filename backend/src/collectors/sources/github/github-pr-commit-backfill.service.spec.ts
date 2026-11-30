@@ -10,6 +10,7 @@ function pullRow(overrides: Record<string, unknown> = {}) {
     tenantId: 'tenant-a',
     connectionId: 'conn_1',
     repoFullName: 'acme/payments',
+    repoId: '1',
     externalNumber: '42',
     headSha: null,
     openedAt: new Date(),
@@ -93,7 +94,7 @@ describe('GithubPrCommitBackfillService', () => {
     expect(ingestion.ingest).toHaveBeenCalledTimes(1);
     const [tenantId, envelope] = ingestion.ingest.mock.calls[0];
     expect(tenantId).toBe('tenant-a');
-    expect(envelope.idempotencyKey).toBe('github:acme/payments:commit:aaa111');
+    expect(envelope.idempotencyKey).toBe('github:1:commit:aaa111');
     expect(envelope.occurredAt).toBe('2026-09-01T10:00:00Z');
     expect(envelope.data).toMatchObject({
       sha: 'aaa111',
@@ -204,7 +205,7 @@ describe('GithubPrCommitBackfillService', () => {
 
     expect(ingestion.ingest).toHaveBeenCalledTimes(1);
     expect(ingestion.ingest.mock.calls[0][1].idempotencyKey).toBe(
-      'github:acme/payments:commit:ccc333',
+      'github:1:commit:ccc333',
     );
   });
 });

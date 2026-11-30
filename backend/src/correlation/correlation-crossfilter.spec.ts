@@ -1,5 +1,6 @@
 import { EventBus } from '../common/events/event-bus';
 import { PrismaService } from '../database/prisma.service';
+import { CodeService } from '../modules/code/code.service';
 import { PlanningService } from '../modules/planning/planning.service';
 import { CorrelationService } from './correlation.service';
 
@@ -9,17 +10,26 @@ describe('CorrelationService.reposLinkedToProjects', () => {
     listStoryIdsForProjects: jest.fn().mockResolvedValue(['s1', 's2']),
   } as unknown as PlanningService;
 
+  // Edge fromId is `{repoId}#{n}` (ADR-0015); names come from the code context.
   const prisma = {
     correlationLink: {
       findMany: jest.fn().mockResolvedValue([
-        { fromId: 'acme/payments#4521' },
-        { fromId: 'acme/payments#4530' }, // same repo, deduped
-        { fromId: 'acme/web#12' },
+        { fromId: '101#4521' },
+        { fromId: '101#4530' }, // same repo, deduped
+        { fromId: '202#12' },
       ]),
     },
   } as unknown as PrismaService;
+  const code = {
+    repoNamesByIds: jest.fn().mockResolvedValue(
+      new Map([
+        ['101', ['acme/payments']],
+        ['202', ['acme/web']],
+      ]),
+    ),
+  } as unknown as CodeService;
 
-  const svc = new CorrelationService(prisma, new EventBus(), planning);
+  const svc = new CorrelationService(prisma, new EventBus(), planning, code);
 
   it('returns distinct repos parsed from pr_implements_story edges, tenant-scoped', async () => {
     const repos = await svc.reposLinkedToProjects('tenant-a', ['PAY']);
@@ -36,6 +46,10 @@ describe('CorrelationService.reposLinkedToProjects', () => {
       edgeType: 'pr_implements_story',
       toId: { in: ['s1', 's2'] },
     });
+    expect(code.repoNamesByIds as jest.Mock).toHaveBeenCalledWith('tenant-a', [
+      '101',
+      '202',
+    ]);
   });
 
   it('short-circuits to [] when the projects have no stories', async () => {

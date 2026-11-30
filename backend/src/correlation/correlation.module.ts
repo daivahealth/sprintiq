@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { CodeModule } from '../modules/code/code.module';
 import { PlanningModule } from '../modules/planning/planning.module';
 import { CorrelationSchedulerService } from './correlation-scheduler.service';
 import { CorrelationService } from './correlation.service';
@@ -7,7 +8,7 @@ import { IdentityOverridesService } from './identity-overrides.service';
 
 /** BC-5 Correlation & Delivery Graph. */
 @Module({
-  imports: [PlanningModule],
+  imports: [PlanningModule, CodeModule],
   providers: [
     CorrelationService,
     CorrelationSchedulerService,

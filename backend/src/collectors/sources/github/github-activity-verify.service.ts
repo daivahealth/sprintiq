@@ -39,7 +39,9 @@ export type UnverifiedReason =
   | 'too_complex'
   | 'truncated'
   | 'no_token'
-  | 'unsearchable_login';
+  | 'unsearchable_login'
+  /** The repo's connection has no repository id: its rows are not compared (ADR-0015). */
+  | 'no_repo_id';
 
 export interface UnverifiedScope {
   kind: 'commits' | 'pull_requests' | 'reviews';
@@ -133,6 +135,14 @@ export interface GithubActivitySnapshot {
      * mapped back to the collected name before comparison.
      */
     renamedRepos: { collected: string; current: string }[];
+    /**
+     * Each collected repo's CURRENT repository id (its connection's `repoId`;
+     * null = not resolved). GitHub only answers about the repo that holds the
+     * name today, so stored rows of an earlier repo under the same name are
+     * left out of the comparison, and a repo with no id is not compared at
+     * all (ADR-0015). Absent = not supplied (every row compared).
+     */
+    currentRepoIds?: Record<string, string | null>;
     rateLimitRemaining?: number;
     durationMs: number;
   };
@@ -436,7 +446,7 @@ export class GithubActivityVerifyService {
             prsOutside += 1;
             continue;
           }
-          pullRequests.set(`${pr.repoFullName}#${pr.number}`, pr);
+          pullRequests.set(`${pr.repoFullName}#${pr.number}`, pr); // live GitHub compare: current generation only (ADR-0015)
         }
 
         // `updated:>=from` — a review submitted in the range updated its PR
@@ -455,7 +465,7 @@ export class GithubActivityVerifyService {
           const current = node.repository?.nameWithOwner;
           if (!current || node.number === undefined) continue;
           const repoFullName = toCollected(current);
-          const pr = `${repoFullName}#${node.number}`;
+          const pr = `${repoFullName}#${node.number}`; // live GitHub compare: current generation only (ADR-0015)
           if (node.reviews?.pageInfo?.hasNextPage) {
             unverified.push({
               kind: 'reviews',
@@ -594,7 +604,7 @@ export class GithubActivityVerifyService {
         unverified,
         (node, number) => {
           const c = keep(repoFullName, node);
-          const ref = `${repoFullName}#${number}`;
+          const ref = `${repoFullName}#${number}`; // live GitHub compare: current generation only (ADR-0015)
           if (c && !c.pullRequests.includes(ref)) c.pullRequests.push(ref);
         },
       );
@@ -623,6 +633,9 @@ export class GithubActivityVerifyService {
           ]),
         ),
         renamedRepos: renamed,
+        currentRepoIds: Object.fromEntries(
+          [...repos.entries()].map(([repo, c]) => [repo, c.repoId ?? null]),
+        ),
         ...(auditCheckpoint
           ? {
               branchCommitsCollectedThrough:
@@ -1222,7 +1235,7 @@ query PullCommits($owner: String!, $name: String!, ${chunk.map((_, i) => `$n${i}
       }>(token, query, vars);
       state.observe(res);
       chunk.forEach((slot, i) => {
-        const pr = `${repoFullName}#${slot.number}`;
+        const pr = `${repoFullName}#${slot.number}`; // live GitHub compare: current generation only (ADR-0015)
         const commitsConn = res.data?.repository?.[`p${i}`]?.commits;
         if (!commitsConn || erroredUnder(res, `repository.p${i}`)) {
           unverified.push({

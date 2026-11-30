@@ -60,6 +60,8 @@ export function commitParentCount(commit: GithubCommit): number | undefined {
 }
 
 export interface GithubRepo {
+  /** GitHub repository id — the repo's identity (ADR-0015). */
+  id: number;
   full_name: string;
   archived: boolean;
   disabled: boolean;
@@ -110,9 +112,24 @@ export interface GithubHeadRefs {
 
 export interface GithubDefaultBranch {
   name?: string;
+  /** The repo's GitHub id (ADR-0015), from the same `GET /repos/{repo}` response. */
+  id?: string;
   /** From the same `GET /repos/{repo}` response; GitHub omits neither in practice, absent reads as false. */
   archived?: boolean;
   disabled?: boolean;
+  failure?: GithubCallFailure;
+  rateLimit?: GithubRateLimit;
+  resumeAt?: Date;
+}
+
+/**
+ * The repository's GitHub id (ADR-0015), as a decimal string. `failure` set
+ * means the identity could not be read; `id` is then absent.
+ */
+export interface GithubRepoIdentity {
+  id?: string;
+  fullName?: string;
+  archived?: boolean;
   failure?: GithubCallFailure;
   rateLimit?: GithubRateLimit;
   resumeAt?: Date;
@@ -818,6 +835,34 @@ export class GithubClient implements GithubSourceClient {
     return { tips, rateLimit: this.readRateLimit(res.response) };
   }
 
+  /** `GET /repos/{repo}` — the repo's GitHub id (ADR-0015). One core request per poll. */
+  async getRepoIdentity(
+    repoFullName: string,
+    token: string,
+  ): Promise<GithubRepoIdentity> {
+    let res: Awaited<ReturnType<GithubClient['restGet']>>;
+    try {
+      res = await this.restGet(`${this.baseUrl}/repos/${repoFullName}`, token);
+    } catch (err) {
+      this.logger.warn(
+        `GitHub repo identity request did not complete: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return { failure: 'failed' };
+    }
+    if ('failure' in res) return res;
+    const body = (await res.response.json()) as {
+      id?: number;
+      full_name?: string;
+      archived?: boolean;
+    };
+    return {
+      id: body.id != null ? String(body.id) : undefined,
+      fullName: body.full_name ?? repoFullName,
+      archived: body.archived === true,
+      rateLimit: this.readRateLimit(res.response),
+    };
+  }
+
   async getDefaultBranch(
     repoFullName: string,
     token: string,
@@ -828,12 +873,14 @@ export class GithubClient implements GithubSourceClient {
     );
     if ('failure' in res) return res;
     const body = (await res.response.json()) as {
+      id?: number;
       default_branch?: string;
       archived?: boolean;
       disabled?: boolean;
     };
     return {
       name: body.default_branch,
+      id: body.id != null ? String(body.id) : undefined,
       archived: body.archived === true,
       disabled: body.disabled === true,
       rateLimit: this.readRateLimit(res.response),

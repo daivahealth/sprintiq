@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PullRequest, Sprint, Story } from '@prisma/client';
+import { parsePrRef, prRef } from '../common/github-repo-ref';
 import { TenantContextService } from '../common/tenancy/tenant-context.service';
 import { istDateKey, istWeekKey } from '../common/time';
 import { CorrelationService } from '../correlation/correlation.service';
@@ -1088,11 +1089,10 @@ export class InsightsService {
     const storiesWithCode = items.filter(
       (i) => (linkByStory.get(i.id) ?? []).length > 0,
     ).length;
-    const linkedRefs = new Set(
-      [...linkByStory.values()].flat().map((r) => r.toLowerCase()),
-    );
+    // Correlation refs are `{repoId}#{n}` (ADR-0015): ids are case-free.
+    const linkedRefs = new Set([...linkByStory.values()].flat());
     const prsWithStory = prs.filter((pr) =>
-      linkedRefs.has(`${pr.repoFullName}#${pr.externalNumber}`.toLowerCase()),
+      linkedRefs.has(prRef(pr.repoId, pr.externalNumber)),
     ).length;
 
     return {
@@ -1139,7 +1139,7 @@ export class InsightsService {
     const reviews = await this.code.listReviewsForPullRequests(
       tenantId,
       merged.map((pr) => ({
-        repoFullName: pr.repoFullName,
+        repoId: pr.repoId,
         externalNumber: pr.externalNumber,
       })),
     );
@@ -1150,13 +1150,15 @@ export class InsightsService {
     const humanReviews = reviews.filter((r) => !r.isBot);
     const botReviews = reviews.length - humanReviews.length;
 
+    // Keyed by repo id (ADR-0015): a deleted repo and its same-name
+    // recreation each have a PR #1, and their reviews are not each other's.
     const byPr = new Map<string, typeof reviews>();
     for (const r of humanReviews) {
-      const key = `${r.repoFullName}#${r.externalNumber}`;
+      const key = prRef(r.repoId, r.externalNumber);
       byPr.set(key, [...(byPr.get(key) ?? []), r]);
     }
     const anyReviewByPr = new Set(
-      reviews.map((r) => `${r.repoFullName}#${r.externalNumber}`),
+      reviews.map((r) => prRef(r.repoId, r.externalNumber)),
     );
 
     // Collected = the review timeline was actually fetched for this PR,
@@ -1164,8 +1166,7 @@ export class InsightsService {
     // marker rather than an inference from absent rows, because "no reviews"
     // and "never asked" are the same absence and must not be conflated.
     const collected = merged.filter((pr) => pr.reviewsFetchedAt !== null);
-    const prKey = (pr: PullRequest) =>
-      `${pr.repoFullName}#${pr.externalNumber}`;
+    const prKey = (pr: PullRequest) => prRef(pr.repoId, pr.externalNumber);
     // Reviewed = reviewed BY A HUMAN. `firstReviewAt` can't be used directly
     // any more: the collector derives it from all reviews including bots.
     const reviewed = collected.filter((pr) => byPr.has(prKey(pr)));
@@ -1263,8 +1264,7 @@ export class InsightsService {
       if (pr.mergedBy !== pr.authorLogin) {
         return false;
       }
-      const prReviews =
-        byPr.get(`${pr.repoFullName}#${pr.externalNumber}`) ?? [];
+      const prReviews = byPr.get(prKey(pr)) ?? [];
       return !prReviews.some(
         (r) => r.state === 'approved' && r.reviewerLogin !== pr.authorLogin,
       );
@@ -1272,15 +1272,10 @@ export class InsightsService {
 
     // Reviewer load, excluding self-reviews so a team of one doesn't read as
     // perfectly distributed. Team-level distribution only — never a ranking.
-    const authorByPr = new Map(
-      merged.map((pr) => [
-        `${pr.repoFullName}#${pr.externalNumber}`,
-        pr.authorLogin,
-      ]),
-    );
+    const authorByPr = new Map(merged.map((pr) => [prKey(pr), pr.authorLogin]));
     const perReviewer = new Map<string, number>();
     for (const r of humanReviews) {
-      const author = authorByPr.get(`${r.repoFullName}#${r.externalNumber}`);
+      const author = authorByPr.get(prRef(r.repoId, r.externalNumber));
       if (!r.reviewerLogin || r.reviewerLogin === author) {
         continue;
       }
@@ -1671,7 +1666,7 @@ export class InsightsService {
     // seen on, with each branch's PR status as a label.
     const links = await this.code.branchesForCommits(
       tenantId,
-      authored.map((c) => ({ repoFullName: c.repoFullName, sha: c.sha })),
+      authored.map((c) => ({ repoId: c.repoId, sha: c.sha })),
     );
     const prStatus = await this.code.pullStatusByBranch(
       tenantId,
@@ -1827,11 +1822,30 @@ export class InsightsService {
     const allRefs = [...new Set([...linkByStory.values()].flat())];
     const prs = await this.code.listPullRequestsByRefs(tenantId, allRefs);
     const prByRef = new Map<string, PullRequest>(
-      prs.map((pr) => [
-        `${pr.repoFullName}#${pr.externalNumber}`.toLowerCase(),
-        pr,
-      ]),
+      prs.map((pr) => [prRef(pr.repoId, pr.externalNumber), pr]),
     );
+    // The API keeps naming a linked PR `{repoFullName}#{n}` (ADR-0015 keys
+    // on the repo id; the label stays the name). A PR outside the merged read
+    // is labelled from the names its repo id has carried.
+    const unlabelled = [
+      ...new Set(
+        allRefs
+          .filter((ref) => !prByRef.has(ref))
+          .map((ref) => parsePrRef(ref)?.repoId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    const namesById =
+      unlabelled.length > 0
+        ? await this.code.repoNamesByIds(tenantId, unlabelled)
+        : new Map<string, string[]>();
+    const label = (ref: string): string => {
+      const pr = prByRef.get(ref);
+      if (pr) return `${pr.repoFullName}#${pr.externalNumber}`; // display label, not a key
+      const parsed = parsePrRef(ref);
+      const name = parsed && namesById.get(parsed.repoId)?.[0];
+      return name && parsed ? `${name}#${parsed.externalNumber}` : ref; // display label, not a key
+    };
     return items.map((i) => ({
       key: i.externalKey,
       title: i.title,
@@ -1846,8 +1860,8 @@ export class InsightsService {
       releases: i.releases,
       resolvedAt: i.resolvedAt ? i.resolvedAt.toISOString() : null,
       linkedPrs: (linkByStory.get(i.id) ?? []).map((ref) => ({
-        ref,
-        state: prByRef.get(ref.toLowerCase())?.state ?? null,
+        ref: label(ref),
+        state: prByRef.get(ref)?.state ?? null,
       })),
     }));
   }

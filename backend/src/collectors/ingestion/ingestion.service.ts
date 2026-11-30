@@ -87,4 +87,35 @@ export class IngestionService {
     );
     return { status: 'accepted', eventId: raw.id };
   }
+
+  /**
+   * Re-publishes a stored raw event — the replay source of truth — with a
+   * payload patch (ADR-0015 repair: inject the repo id that raw events stored
+   * before the repo-id change lack). Writes no raw row and never edits the
+   * stored envelope; lineage points at the original raw event. Tenant-scoped:
+   * a raw event of another tenant is "not found".
+   */
+  async replay(
+    tenantId: string,
+    rawEventId: string,
+    payloadPatch: Record<string, unknown>,
+  ): Promise<void> {
+    const raw = await this.prisma.rawEvent.findFirst({
+      where: { id: rawEventId, tenantId },
+    });
+    if (!raw) {
+      throw new Error(
+        `raw event ${rawEventId} not found for tenant ${tenantId}`,
+      );
+    }
+    const envelope = raw.envelope as unknown as CanonicalEnvelope;
+    await this.eventBus.publish({
+      type: envelope.eventType,
+      tenantId,
+      connectionId: raw.connectionId,
+      sourceEventIds: [raw.id],
+      occurredAt: raw.occurredAt,
+      payload: { ...(envelope.data ?? {}), ...payloadPatch },
+    });
+  }
 }

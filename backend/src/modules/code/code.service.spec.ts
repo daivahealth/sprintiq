@@ -65,6 +65,7 @@ describe('CodeService — PR commit messages', () => {
       sourceEventIds: ['evt_1'],
       occurredAt: new Date('2026-06-05T00:00:00.000Z'),
       payload: {
+        repoId: '9001',
         repoFullName: 'acme/payments',
         externalNumber: '4521',
         title: 'fix capture',
@@ -132,6 +133,7 @@ describe('CodeService — commit parent count', () => {
     sourceEventIds: ['evt_1'],
     occurredAt: new Date('2026-10-14T05:00:00.000Z'),
     payload: {
+      repoId: '9001',
       repoFullName: 'acme/payments',
       sha: 'abc123',
       message: 'Merge pull request #7',
@@ -198,6 +200,7 @@ describe('CodeService — branch tracking', () => {
     sourceEventIds: ['evt_1'],
     occurredAt: new Date(observedAt),
     payload: {
+      repoId: '9002',
       repoFullName: 'acme/ehr',
       branch: 'feat-x',
       sha: 'abc',
@@ -210,18 +213,19 @@ describe('CodeService — branch tracking', () => {
     await handle(event('2026-10-19T05:00:00.000Z'));
     const key = {
       tenantId: 'tenant-a',
-      repoFullName: 'acme/ehr',
+      repoId: '9002',
       branch: 'feat-x',
       sha: 'abc',
     };
     expect(commitBranch.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { tenantId_repoFullName_branch_sha: key },
+        where: { tenantId_repoId_branch_sha: key },
         create: expect.objectContaining({
           ...key,
+          repoFullName: 'acme/ehr',
           firstSeenAt: new Date('2026-10-19T05:00:00.000Z'),
         }),
-        update: {},
+        update: { repoFullName: 'acme/ehr' },
       }),
     );
     expect(commitBranch.updateMany).toHaveBeenCalledWith({
@@ -233,26 +237,25 @@ describe('CodeService — branch tracking', () => {
     });
   });
 
-  it('reads branch links per repo, tenant-scoped, and none for no commits', async () => {
+  it('reads branch links per repo id, tenant-scoped, and none for no commits', async () => {
     const { service, commitBranch } = setup();
     expect(await service.branchesForCommits('tenant-a', [])).toEqual([]);
     expect(commitBranch.findMany).not.toHaveBeenCalled();
+    // Two generations of one name (ADR-0015) are two repos.
     await service.branchesForCommits('tenant-a', [
-      { repoFullName: 'acme/ehr', sha: 'a' },
-      { repoFullName: 'acme/ehr', sha: 'b' },
-      { repoFullName: 'acme/lab', sha: 'c' },
+      { repoId: '1359746320', sha: 'a' },
+      { repoId: '1359746320', sha: 'b' },
+      { repoId: '1446771523', sha: 'a' },
     ]);
-    expect(commitBranch.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          tenantId: 'tenant-a',
-          OR: [
-            { repoFullName: 'acme/ehr', sha: { in: ['a', 'b'] } },
-            { repoFullName: 'acme/lab', sha: { in: ['c'] } },
-          ],
-        },
-      }),
-    );
+    const arg = commitBranch.findMany.mock.calls[0][0];
+    expect(arg.where).toEqual({
+      tenantId: 'tenant-a',
+      OR: [
+        { repoId: '1359746320', sha: { in: ['a', 'b'] } },
+        { repoId: '1446771523', sha: { in: ['a'] } },
+      ],
+    });
+    expect(arg.select).toMatchObject({ repoId: true, repoFullName: true });
   });
 
   it('labels a branch merged over open over closed', async () => {
@@ -537,16 +540,16 @@ describe('CodeService — verification lookups are tenant-scoped', () => {
     });
   });
 
-  it('findPullRequestsByNumbers filters by tenant, grouped by repo', async () => {
+  it('findPullRequestsByNumbers filters by tenant, grouped by repo id', async () => {
     const { service, pullRequest } = setup();
     await service.findPullRequestsByNumbers('tenant-a', [
-      { repoFullName: 'acme/api', externalNumber: '1' },
-      { repoFullName: 'acme/api', externalNumber: '2' },
+      { repoId: '1446771523', externalNumber: '1' },
+      { repoId: '1446771523', externalNumber: '2' },
     ]);
     expect(pullRequest.findMany).toHaveBeenCalledWith({
       where: {
         tenantId: 'tenant-a',
-        OR: [{ repoFullName: 'acme/api', externalNumber: { in: ['1', '2'] } }],
+        OR: [{ repoId: '1446771523', externalNumber: { in: ['1', '2'] } }],
       },
     });
     await expect(
@@ -571,6 +574,293 @@ describe('CodeService — verification lookups are tenant-scoped', () => {
         submittedAt: { gte: from, lte: to },
       },
       orderBy: { submittedAt: 'desc' },
+    });
+  });
+});
+
+describe('CodeService — repository id (ADR-0015)', () => {
+  function setup() {
+    const prisma = {
+      pullRequest: {
+        upsert: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      prReview: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      commit: {
+        upsert: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      commitBranch: {
+        upsert: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    const handlers = new Map<string, (e: never) => Promise<void>>();
+    const eventBus = {
+      subscribe: jest.fn((t: string, fn: never) => handlers.set(t, fn)),
+    } as unknown as EventBus;
+    new CodeService(
+      prisma as unknown as PrismaService,
+      eventBus,
+    ).onModuleInit();
+    return { prisma, handlers };
+  }
+  const base = {
+    tenantId: 'tenant_a',
+    connectionId: 'c1',
+    sourceEventIds: ['r1'],
+    occurredAt: new Date('2026-11-06T00:00:00Z'),
+  };
+
+  it('writes repoId on a new PR, its reviews, commits and branch links', async () => {
+    const { prisma, handlers } = setup();
+    await handlers.get(EventTypes.CODE_PR_OPENED)!({
+      ...base,
+      type: EventTypes.CODE_PR_OPENED,
+      payload: {
+        repoId: '1446771523',
+        repoFullName: 'athmahealth/cssd',
+        externalNumber: '1',
+        title: 't',
+        branch: 'b',
+        state: 'open',
+        reviews: [
+          {
+            externalId: 'rv1',
+            isBot: false,
+            state: 'approved',
+            hasBody: false,
+            submittedAt: '2026-11-06T00:00:00Z',
+          },
+        ],
+      },
+    } as never);
+    await handlers.get(EventTypes.CODE_COMMIT_PUSHED)!({
+      ...base,
+      type: EventTypes.CODE_COMMIT_PUSHED,
+      payload: {
+        repoId: '1446771523',
+        repoFullName: 'athmahealth/cssd',
+        sha: 's1',
+        message: 'm',
+        authoredAt: '2026-11-06T00:00:00Z',
+      },
+    } as never);
+    await handlers.get(EventTypes.CODE_COMMIT_BRANCH_OBSERVED)!({
+      ...base,
+      type: EventTypes.CODE_COMMIT_BRANCH_OBSERVED,
+      payload: {
+        repoId: '1446771523',
+        repoFullName: 'athmahealth/cssd',
+        branch: 'b',
+        sha: 's1',
+        observedAt: '2026-11-06T00:00:00Z',
+      },
+    } as never);
+
+    const create = (m: jest.Mock) =>
+      (m.mock.calls[0][0] as { create: { repoId?: string } }).create;
+    expect(create(prisma.pullRequest.upsert).repoId).toBe('1446771523');
+    expect(create(prisma.commit.upsert).repoId).toBe('1446771523');
+    expect(create(prisma.commitBranch.upsert).repoId).toBe('1446771523');
+    const reviews = (
+      prisma.prReview.createMany.mock.calls[0][0] as {
+        data: { repoId?: string }[];
+      }
+    ).data;
+    expect(reviews[0].repoId).toBe('1446771523');
+  });
+
+  it('keys the upsert on repoId and relabels repoFullName on update (rename)', async () => {
+    const { prisma, handlers } = setup();
+    await handlers.get(EventTypes.CODE_PR_OPENED)!({
+      ...base,
+      type: EventTypes.CODE_PR_OPENED,
+      payload: {
+        repoId: '2',
+        repoFullName: 'o/renamed',
+        externalNumber: '9',
+        title: 't',
+        branch: 'b',
+        state: 'open',
+      },
+    } as never);
+    const arg = prisma.pullRequest.upsert.mock.calls[0][0] as {
+      where: unknown;
+      update: Record<string, unknown>;
+    };
+    expect(arg.where).toEqual({
+      tenantId_repoId_externalNumber: {
+        tenantId: 'tenant_a',
+        repoId: '2',
+        externalNumber: '9',
+      },
+    });
+    expect(arg.update.repoFullName).toBe('o/renamed');
+    expect(arg.update).not.toHaveProperty('repoId');
+  });
+
+  it("a recreated repo's PR #1 is a different row from the deleted repo's PR #1", async () => {
+    const { prisma, handlers } = setup();
+    for (const [repoId, title] of [
+      ['1359746320', 'old'],
+      ['1446771523', 'new'],
+    ]) {
+      await handlers.get(EventTypes.CODE_PR_OPENED)!({
+        ...base,
+        type: EventTypes.CODE_PR_OPENED,
+        payload: {
+          repoId,
+          repoFullName: 'athmahealth/cssd',
+          externalNumber: '1',
+          title,
+          branch: 'b',
+          state: 'open',
+        },
+      } as never);
+    }
+    const wheres = prisma.pullRequest.upsert.mock.calls.map(
+      (c) =>
+        (
+          c[0] as {
+            where: {
+              tenantId_repoId_externalNumber: {
+                tenantId: string;
+                repoId: string;
+              };
+            };
+          }
+        ).where.tenantId_repoId_externalNumber,
+    );
+    // Same name + number, different repo ids: two distinct keys, so the
+    // second event cannot overwrite the first.
+    expect(wheres.map((w) => w.repoId)).toEqual(['1359746320', '1446771523']);
+    expect(wheres.every((w) => w.tenantId === 'tenant_a')).toBe(true);
+  });
+
+  it('rejects a code event without repoId', async () => {
+    const { prisma, handlers } = setup();
+    const noId = { repoFullName: 'o/r' };
+    await expect(
+      handlers.get(EventTypes.CODE_PR_OPENED)!({
+        ...base,
+        type: EventTypes.CODE_PR_OPENED,
+        payload: {
+          ...noId,
+          externalNumber: '1',
+          title: 't',
+          branch: 'b',
+          state: 'open',
+        },
+      } as never),
+    ).rejects.toThrow(/repoId/);
+    await expect(
+      handlers.get(EventTypes.CODE_COMMIT_PUSHED)!({
+        ...base,
+        type: EventTypes.CODE_COMMIT_PUSHED,
+        payload: {
+          ...noId,
+          sha: 's',
+          message: 'm',
+          authoredAt: '2026-11-06T00:00:00Z',
+        },
+      } as never),
+    ).rejects.toThrow(/repoId/);
+    await expect(
+      handlers.get(EventTypes.CODE_COMMIT_BRANCH_OBSERVED)!({
+        ...base,
+        type: EventTypes.CODE_COMMIT_BRANCH_OBSERVED,
+        payload: {
+          ...noId,
+          branch: 'b',
+          sha: 's',
+          observedAt: '2026-11-06T00:00:00Z',
+        },
+      } as never),
+    ).rejects.toThrow(/repoId/);
+    expect(prisma.pullRequest.upsert).not.toHaveBeenCalled();
+    expect(prisma.commit.upsert).not.toHaveBeenCalled();
+    expect(prisma.commitBranch.upsert).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * PR refs on repo id (ADR-0015): athmahealth/cssd was repo 1359746320 until
+ * 2026-11-05 and 1446771523 after. A name-keyed read merged the two repos'
+ * PR #1; every read here is keyed by id, and names map to ids per generation.
+ */
+describe('CodeService — PR refs on repo id', () => {
+  function setup() {
+    const pullRequest = { findMany: jest.fn().mockResolvedValue([]) };
+    const prReview = { findMany: jest.fn().mockResolvedValue([]) };
+    const prisma = { pullRequest, prReview } as unknown as PrismaService;
+    const eventBus = { subscribe: jest.fn() } as unknown as EventBus;
+    return {
+      service: new CodeService(prisma, eventBus),
+      pullRequest,
+      prReview,
+    };
+  }
+
+  it('listReviewsForPullRequests reads by repo id, tenant-scoped', async () => {
+    const { service, prReview } = setup();
+    await service.listReviewsForPullRequests('tenant-a', [
+      { repoId: '1359746320', externalNumber: '1' },
+      { repoId: '1446771523', externalNumber: '1' },
+    ]);
+    expect(prReview.findMany).toHaveBeenCalledWith({
+      where: {
+        tenantId: 'tenant-a',
+        OR: [
+          { repoId: '1359746320', externalNumber: { in: ['1'] } },
+          { repoId: '1446771523', externalNumber: { in: ['1'] } },
+        ],
+      },
+    });
+  });
+
+  it('listPullRequestsByRefs reads id refs by repo id, tenant-scoped', async () => {
+    const { service, pullRequest } = setup();
+    await service.listPullRequestsByRefs('tenant-a', [
+      '1446771523#1',
+      '1446771523#2',
+      'legacy:acme/old#3',
+    ]);
+    expect(pullRequest.findMany.mock.calls[0][0].where).toMatchObject({
+      tenantId: 'tenant-a',
+      OR: [
+        { repoId: '1446771523', externalNumber: { in: ['1', '2'] } },
+        { repoId: 'legacy:acme/old', externalNumber: { in: ['3'] } },
+      ],
+    });
+  });
+
+  it('repoIdsByName returns every generation per name, tenant-scoped', async () => {
+    const { service, pullRequest } = setup();
+    pullRequest.findMany.mockResolvedValue([
+      { repoFullName: 'athmahealth/cssd', repoId: '1359746320' },
+      { repoFullName: 'athmahealth/cssd', repoId: '1446771523' },
+    ]);
+    const m = await service.repoIdsByName('tenant-a', ['athmahealth/cssd']);
+    expect(m.get('athmahealth/cssd')).toEqual(['1359746320', '1446771523']);
+    expect(pullRequest.findMany.mock.calls[0][0].where).toEqual({
+      tenantId: 'tenant-a',
+      repoFullName: { in: ['athmahealth/cssd'] },
+    });
+    expect(await service.repoIdsByName('tenant-a', [])).toEqual(new Map());
+  });
+
+  it('repoNamesByIds returns every name a repo id carried, tenant-scoped', async () => {
+    const { service, pullRequest } = setup();
+    pullRequest.findMany.mockResolvedValue([
+      { repoFullName: 'prr/pas', repoId: '1271020243' },
+      { repoFullName: 'prr/prr', repoId: '1271020243' },
+    ]);
+    const m = await service.repoNamesByIds('tenant-a', ['1271020243']);
+    expect(m.get('1271020243')).toEqual(['prr/pas', 'prr/prr']);
+    expect(pullRequest.findMany.mock.calls[0][0].where).toEqual({
+      tenantId: 'tenant-a',
+      repoId: { in: ['1271020243'] },
     });
   });
 });

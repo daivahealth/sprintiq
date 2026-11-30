@@ -25,7 +25,9 @@ function setup() {
   const audit = { listGitPushes: jest.fn() };
   const client = {
     listHeadRefs: jest.fn(),
-    getDefaultBranch: jest.fn().mockResolvedValue({ name: 'master' }),
+    getDefaultBranch: jest
+      .fn()
+      .mockResolvedValue({ id: '1001', name: 'master' }),
     compareAll: jest.fn(),
     listBranchCommits: jest
       .fn()
@@ -207,7 +209,9 @@ describe('GithubAuditSyncService.runTenant (discovery)', () => {
     const { svc, prisma, client } = setup();
     seedTenant(prisma, 't1', ['acme/ehr', 'acme/private', 'acme/amma']);
     client.getDefaultBranch.mockImplementation(async (repo: string) =>
-      repo === 'acme/private' ? { failure: 'forbidden' } : { name: 'master' },
+      repo === 'acme/private'
+        ? { failure: 'forbidden' }
+        : { id: '1001', name: 'master' },
     );
     client.listHeadRefs.mockResolvedValue({
       tips: new Map([['master', 'm1']]),
@@ -237,6 +241,7 @@ describe('GithubAuditSyncService.runTenant (discovery)', () => {
     try {
       seedTenant(prisma, 't1', ['acme/a', 'acme/b', 'acme/c']);
       client.getDefaultBranch.mockResolvedValue({
+        id: '1001',
         name: 'master',
         rateLimit: { remaining: 1002, resetAt: NOW },
       });
@@ -546,7 +551,7 @@ describe('GithubAuditSyncService.runTenant (discovery)', () => {
         ['b', 'n2'],
       ]),
     });
-    client.getDefaultBranch.mockResolvedValue({ name: 'main' });
+    client.getDefaultBranch.mockResolvedValue({ id: '1001', name: 'main' });
     const r = await svc.runTenant('t1', SHADOW, NOW);
     expect(r.counters.reposSeeded).toBe(1);
     expect(prisma.githubPushRange.rows).toHaveLength(0);
@@ -555,6 +560,37 @@ describe('GithubAuditSyncService.runTenant (discovery)', () => {
         (t) => t.repoFullName === 'acme/new' && t.ref === 'HEAD',
       )!.sha,
     ).toBe('main');
+  });
+
+  it('reseeds a repo whose stored tips belong to a deleted-and-recreated predecessor (no mixed generations)', async () => {
+    const { svc, prisma, audit, client } = setup();
+    seedTenant(prisma, 't1', ['acme/ehr']);
+    seeded(prisma, 't1', { 'acme/ehr': { master: 'old1', dev: 'old2' } });
+    prisma.githubRefTip.rows.forEach((t) => (t.repoId = '1'));
+    prisma.connection.rows.find((c) => c.name === 'acme/ehr')!.repoId = '2';
+    audit.listGitPushes.mockResolvedValue({
+      status: 'complete',
+      pages: 1,
+      nextTraversals: 0,
+      events: [push('e1', 'acme/ehr')],
+    });
+    client.listHeadRefs.mockResolvedValue({
+      tips: new Map([['master', 'new1']]),
+    });
+    client.getDefaultBranch.mockResolvedValue({ id: '2', name: 'master' });
+
+    const r = await svc.runTenant('t1', SHADOW, NOW);
+
+    expect(r.counters.reposSeeded).toBe(1);
+    // Nothing is diffed against the old repo's shas, and no row of the old
+    // generation survives beside the new one.
+    expect(prisma.githubPushRange.rows).toHaveLength(0);
+    const tips = prisma.githubRefTip.rows.filter(
+      (t) => t.tenantId === 't1' && t.repoFullName === 'acme/ehr',
+    );
+    expect(tips.map((t) => t.repoId)).toEqual(['2', '2']);
+    expect(tips.map((t) => t.ref).sort()).toEqual(['HEAD', 'master']);
+    expect(tips.find((t) => t.ref === 'master')!.sha).toBe('new1');
   });
 
   it('in ingest mode, reads every non-default branch of a never-seen touched repo (branch history on registration)', async () => {
@@ -573,7 +609,7 @@ describe('GithubAuditSyncService.runTenant (discovery)', () => {
         ['b', 'n2'],
       ]),
     });
-    client.getDefaultBranch.mockResolvedValue({ name: 'main' });
+    client.getDefaultBranch.mockResolvedValue({ id: '1001', name: 'main' });
     client.compareAll.mockResolvedValue({
       commits: [],
       pages: 1,
@@ -622,7 +658,7 @@ describe('GithubAuditSyncService.runTenant (discovery)', () => {
         ['c', 'n3'],
       ]),
     });
-    client.getDefaultBranch.mockResolvedValue({ name: 'main' });
+    client.getDefaultBranch.mockResolvedValue({ id: '1001', name: 'main' });
     const cfg = readGithubAuditConfig({
       GITHUB_AUDIT_SYNC_MODE: 'ingest',
       GITHUB_AUDIT_NEW_REPO_MAX_BRANCHES: '2',
@@ -903,7 +939,9 @@ describe('GithubAuditSyncService.runTenant (org-wide refusal guard)', () => {
     const { svc, prisma, client } = setup();
     seedTenant(prisma, 't1', ['acme/a', 'acme/b', 'acme/c', 'acme/d']);
     client.getDefaultBranch.mockImplementation(async (repo: string) =>
-      repo === 'acme/d' ? { name: 'master' } : { failure: 'forbidden' },
+      repo === 'acme/d'
+        ? { id: '1001', name: 'master' }
+        : { failure: 'forbidden' },
     );
     client.listHeadRefs.mockResolvedValue({
       tips: new Map([['master', 'm1']]),
@@ -934,7 +972,7 @@ describe('GithubAuditSyncService.runTenant (org-wide refusal guard)', () => {
     client.getDefaultBranch.mockImplementation(async (repo: string) =>
       repo === 'acme/a' || repo === 'acme/b'
         ? { failure: 'not_found' }
-        : { name: 'master' },
+        : { id: '1001', name: 'master' },
     );
     client.listHeadRefs.mockResolvedValue({
       tips: new Map([['master', 'm1']]),
@@ -953,7 +991,7 @@ describe('GithubAuditSyncService.runTenant (org-wide refusal guard)', () => {
     client.getDefaultBranch.mockImplementation(async (repo: string) => {
       if (repo === 'acme/a') return { failure: 'forbidden' };
       if (repo === 'acme/b') return { failure: 'not_found' };
-      return { name: 'master' };
+      return { id: '1001', name: 'master' };
     });
     client.listHeadRefs.mockResolvedValue({
       tips: new Map([['master', 'm1']]),
@@ -980,7 +1018,9 @@ describe('GithubAuditSyncService.runTenant (org-wide refusal guard)', () => {
     const { svc, prisma, client } = setup();
     seedTenant(prisma, 't1', ['acme/a', 'acme/b', 'acme/c', 'acme/d']);
     client.getDefaultBranch.mockImplementation(async (repo: string) =>
-      repo === 'acme/a' ? { failure: 'forbidden' } : { name: 'master' },
+      repo === 'acme/a'
+        ? { failure: 'forbidden' }
+        : { id: '1001', name: 'master' },
     );
     client.listHeadRefs.mockResolvedValue({
       tips: new Map([['master', 'm1']]),
@@ -1008,7 +1048,9 @@ describe('GithubAuditSyncService.runTenant (org-wide refusal guard)', () => {
       tips: new Map([['master', 'm1']]),
     });
     client.getDefaultBranch.mockImplementation(async (repo: string) =>
-      repo === 'acme/gone' ? { failure: 'forbidden' } : { name: 'master' },
+      repo === 'acme/gone'
+        ? { failure: 'forbidden' }
+        : { id: '1001', name: 'master' },
     );
     const r = await svc.runTenant('t1', SHADOW, NOW);
     // Only one repo (acme/gone) was ever touched by planRepo's own seeding —
@@ -2041,6 +2083,7 @@ describe('GithubAuditSyncService.runTenant (auto-registering unregistered repos)
       auditOf(push('e1', 'acme/fresh'), push('e2', 'acme/fresh')),
     );
     client.getDefaultBranch.mockResolvedValue({
+      id: '1001',
       name: 'main',
       archived: false,
       disabled: false,
@@ -2072,6 +2115,7 @@ describe('GithubAuditSyncService.runTenant (auto-registering unregistered repos)
         backfillSince: new Date(NOW.getTime() - 30 * 86_400_000).toISOString(),
       },
       secretRef: 'GITHUB_TOKEN',
+      repoId: '1001',
     });
     // The collector token from the new connection's ref — never the audit token.
     for (const fn of [client.getDefaultBranch, client.listHeadRefs]) {
@@ -2133,7 +2177,7 @@ describe('GithubAuditSyncService.runTenant (auto-registering unregistered repos)
   it('defaults backfillSince to 90 days when the GitHub configuration sets no backfillDays', async () => {
     const { svc, audit, client, connections } = fresh();
     audit.listGitPushes.mockResolvedValue(auditOf(push('e1', 'acme/fresh')));
-    client.getDefaultBranch.mockResolvedValue({ name: 'main' });
+    client.getDefaultBranch.mockResolvedValue({ id: '1001', name: 'main' });
     client.listHeadRefs.mockResolvedValue({ tips: new Map([['main', 'n1']]) });
     await svc.runTenant('t1', INGEST, NOW);
     expect(connections.create.mock.calls[0][1].config).toEqual({
@@ -2145,7 +2189,7 @@ describe('GithubAuditSyncService.runTenant (auto-registering unregistered repos)
   it('registers it only once: the next run treats it as an ordinary registered repo', async () => {
     const { svc, audit, client, connections } = fresh();
     audit.listGitPushes.mockResolvedValue(auditOf(push('e1', 'acme/fresh')));
-    client.getDefaultBranch.mockResolvedValue({ name: 'main' });
+    client.getDefaultBranch.mockResolvedValue({ id: '1001', name: 'main' });
     client.listHeadRefs.mockResolvedValue({ tips: new Map([['main', 'n1']]) });
     await svc.runTenant('t1', INGEST, NOW);
     const second = await svc.runTenant(
@@ -2159,7 +2203,7 @@ describe('GithubAuditSyncService.runTenant (auto-registering unregistered repos)
   });
 
   it.each([
-    ['archived', { name: 'main', archived: true }],
+    ['archived', { id: '1001', name: 'main', archived: true }],
     ['disabled', { name: 'main', disabled: true }],
   ])(
     'skips an %s repo: no connection, counted as unregistered, checkpoint advances',
@@ -2243,7 +2287,7 @@ describe('GithubAuditSyncService.runTenant (auto-registering unregistered repos)
   it('above GITHUB_AUDIT_NEW_REPO_MAX_BRANCHES: seeds only, plans no range, and names the repo in run.error', async () => {
     const { svc, prisma, audit, client } = fresh();
     audit.listGitPushes.mockResolvedValue(auditOf(push('e1', 'acme/fresh')));
-    client.getDefaultBranch.mockResolvedValue({ name: 'main' });
+    client.getDefaultBranch.mockResolvedValue({ id: '1001', name: 'main' });
     client.listHeadRefs.mockResolvedValue({
       tips: new Map([
         ['main', 'n1'],
@@ -2274,7 +2318,7 @@ describe('GithubAuditSyncService.runTenant (auto-registering unregistered repos)
   it('at exactly the cap, still plans the ranges', async () => {
     const { svc, prisma, audit, client } = fresh();
     audit.listGitPushes.mockResolvedValue(auditOf(push('e1', 'acme/fresh')));
-    client.getDefaultBranch.mockResolvedValue({ name: 'main' });
+    client.getDefaultBranch.mockResolvedValue({ id: '1001', name: 'main' });
     client.listHeadRefs.mockResolvedValue({
       tips: new Map([
         ['main', 'n1'],
@@ -2306,7 +2350,7 @@ describe('GithubAuditSyncService.runTenant (auto-registering unregistered repos)
     const { svc, prisma, audit, client, connections } = fresh();
     const before = prisma.githubAuditCheckpoint.rows[0].checkpointAt;
     audit.listGitPushes.mockResolvedValue(auditOf(push('e1', 'acme/fresh')));
-    client.getDefaultBranch.mockResolvedValue({ name: 'main' });
+    client.getDefaultBranch.mockResolvedValue({ id: '1001', name: 'main' });
     client.listHeadRefs.mockResolvedValue({ failure: 'failed' });
     const r = await svc.runTenant('t1', INGEST, NOW);
     expect(r.status).toBe('failed');
@@ -2372,7 +2416,7 @@ describe('GithubAuditSyncService.runTenant (auto-registering unregistered repos)
     const { svc, prisma, audit, client, connections, ingestion, auditSink } =
       fresh();
     audit.listGitPushes.mockResolvedValue(auditOf(push('e1', 'acme/fresh')));
-    client.getDefaultBranch.mockResolvedValue({ name: 'main' });
+    client.getDefaultBranch.mockResolvedValue({ id: '1001', name: 'main' });
     client.listHeadRefs.mockResolvedValue({
       tips: new Map([
         ['main', 'n1'],
@@ -2411,7 +2455,11 @@ describe('GithubAuditSyncService.runTenant (auto-registering unregistered repos)
   it('in shadow mode still skips an archived repo without reporting it as would-register', async () => {
     const { svc, audit, client, connections } = fresh();
     audit.listGitPushes.mockResolvedValue(auditOf(push('e1', 'acme/fresh')));
-    client.getDefaultBranch.mockResolvedValue({ name: 'main', archived: true });
+    client.getDefaultBranch.mockResolvedValue({
+      id: '1001',
+      name: 'main',
+      archived: true,
+    });
     const r = await svc.runTenant('t1', SHADOW, NOW);
     expect(r.counters).toMatchObject({
       reposWouldRegister: 0,

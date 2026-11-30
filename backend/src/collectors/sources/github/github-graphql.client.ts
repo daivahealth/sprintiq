@@ -10,6 +10,7 @@ import {
   GithubPullReviews,
   GithubRateLimit,
   GithubRepo,
+  GithubRepoIdentity,
   GithubReview,
   GithubReviewComments,
   isBotAccount,
@@ -357,6 +358,7 @@ export class GithubGraphqlClient implements GithubSourceClient {
       items: (repos.nodes ?? [])
         .filter((n): n is RepoNode => Boolean(n))
         .map((n) => ({
+          id: n.databaseId ?? 0,
           full_name: n.nameWithOwner,
           archived: Boolean(n.isArchived),
           disabled: Boolean(n.isDisabled),
@@ -633,6 +635,45 @@ export class GithubGraphqlClient implements GithubSourceClient {
    * reads `parents.totalCount` inline. A SHA missing from the result (deleted,
    * or not a commit) is simply absent from the map; the caller leaves it null.
    */
+  async getRepoIdentity(
+    repoFullName: string,
+    token: string,
+  ): Promise<GithubRepoIdentity> {
+    const [owner, name] = this.splitRepo(repoFullName);
+    if (!token || !owner || !name) {
+      return { failure: 'forbidden' };
+    }
+    const query = `
+query RepoIdentity($owner: String!, $name: String!) {
+  rateLimit { cost remaining resetAt }
+  repository(owner: $owner, name: $name) { databaseId nameWithOwner isArchived }
+}`;
+    const result = await this.post<RepoIdentityQuery>(token, query, {
+      owner,
+      name,
+    });
+    const repo = result.data?.repository;
+    if (repo?.databaseId != null) {
+      return {
+        id: String(repo.databaseId),
+        fullName: repo.nameWithOwner ?? repoFullName,
+        archived: repo.isArchived === true,
+        rateLimit: result.rateLimit,
+      };
+    }
+    if (result.rateLimitedUntil) {
+      return {
+        failure: 'rate_limited',
+        resumeAt: result.rateLimitedUntil,
+        rateLimit: result.rateLimit,
+      };
+    }
+    if (result.failed || result.tooComplex) {
+      return { failure: 'failed', rateLimit: result.rateLimit };
+    }
+    return { failure: 'not_found', rateLimit: result.rateLimit };
+  }
+
   async getCommitParentCounts(
     repoFullName: string,
     token: string,
@@ -1311,7 +1352,7 @@ query Repos($org: String!, $first: Int!, $after: String) {
   organization(login: $org) {
     repositories(first: $first, after: $after) {
       pageInfo { hasNextPage endCursor }
-      nodes { nameWithOwner isArchived isDisabled }
+      nodes { databaseId nameWithOwner isArchived isDisabled }
     }
   }
 }`;
@@ -1399,9 +1440,18 @@ interface CommitNode {
 }
 
 interface RepoNode {
+  databaseId?: number | null;
   nameWithOwner: string;
   isArchived?: boolean;
   isDisabled?: boolean;
+}
+
+interface RepoIdentityQuery {
+  repository?: {
+    databaseId?: number | null;
+    nameWithOwner?: string;
+    isArchived?: boolean;
+  } | null;
 }
 
 interface PullsQuery {

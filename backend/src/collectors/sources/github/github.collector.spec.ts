@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Connection } from '@prisma/client';
 import { EventTypes } from '../../../common/events/event-types';
 import { SecretsService } from '../../../common/secrets/secrets.service';
@@ -18,6 +19,7 @@ function baseConnection(overrides: Partial<Connection> = {}): Connection {
     name: 'acme/payments',
     config: { repoFullName: 'acme/payments' },
     secretRef: 'GITHUB_TOKEN',
+    repoId: '1',
     webhookSecretRef: null,
     syncCursors: {},
     rateLimitState: {},
@@ -55,6 +57,15 @@ function pull(overrides: Partial<GithubPull>): GithubPull {
   };
 }
 
+function identity(overrides: Record<string, unknown> = {}) {
+  return {
+    id: '1',
+    fullName: 'acme/payments',
+    archived: false,
+    ...overrides,
+  };
+}
+
 function emptyCommitsPage(): GithubPage<GithubCommit> {
   return { items: [], hasNextPage: false };
 }
@@ -71,6 +82,7 @@ describe('GithubCollector.poll', () => {
       // persisted cursors were written by the *other* mode, so a mock without
       // it would look like a mode switch on every poll.
       mode: 'rest',
+      getRepoIdentity: jest.fn().mockResolvedValue(identity()),
       listPullRequestsPage: jest.fn(),
       listCommitsPage: jest.fn(),
       getCommitDetail: jest
@@ -205,9 +217,7 @@ describe('GithubCollector.poll', () => {
     expect(commits).toHaveLength(1);
     // Deliberately the SAME key the default-branch walk mints, so a commit
     // reachable both ways converges on one row rather than double-counting.
-    expect(commits[0].idempotencyKey).toBe(
-      'github:acme/payments:commit:abc123',
-    );
+    expect(commits[0].idempotencyKey).toBe('github:1:commit:abc123');
     expect(commits[0].occurredAt).toBe('2026-09-01T10:00:00Z');
     expect(commits[0].collectionMode).toBe('backfill');
     expect(commits[0].data).toMatchObject({
@@ -222,6 +232,44 @@ describe('GithubCollector.poll', () => {
     expect(
       envelopes.filter((e) => e.externalRefs.pr_number === '7'),
     ).toHaveLength(1);
+  });
+
+  it("labels a renamed repo's envelopes with GitHub's canonical name and keys them on the id", async () => {
+    // athmahealth/prr was renamed to athmahealth/pas (repo 1271020243): the
+    // connection still says `prr`, so both aliases must converge on one label
+    // and one id-based key.
+    client.getRepoIdentity.mockResolvedValue(
+      identity({ id: '1271020243', fullName: 'athmahealth/pas' }),
+    );
+    client.listPullRequestsPage.mockResolvedValue({
+      items: [pull({ number: 7 })],
+      hasNextPage: false,
+    });
+    client.listCommitsPage.mockResolvedValue(emptyCommitsPage());
+    client.listPullRequestCommits.mockResolvedValue({
+      messages: ['m'],
+      commits: [
+        { sha: 'abc', message: 'm', authoredAt: '2026-09-01T10:00:00Z' },
+      ],
+    });
+
+    const { envelopes } = await collector.poll(
+      baseConnection({
+        config: { repoFullName: 'athmahealth/prr' },
+        repoId: '1271020243',
+      }),
+    );
+
+    expect(envelopes.length).toBeGreaterThanOrEqual(2);
+    for (const e of envelopes) {
+      expect(e.externalRefs.repo).toBe('athmahealth/pas');
+      expect(e.externalRefs.repo_id).toBe('1271020243');
+      expect(e.idempotencyKey).toMatch(/^github:1271020243:(pr|commit):/);
+      expect(e.data).toMatchObject({
+        repoFullName: 'athmahealth/pas',
+        repoId: '1271020243',
+      });
+    }
   });
 
   it('skips a PR commit carrying no sha rather than minting an unkeyable envelope', async () => {
@@ -1003,9 +1051,7 @@ describe('GithubCollector.poll', () => {
 
     expect(envelopes).toHaveLength(1);
     expect(envelopes[0].eventType).toBe('code.commit.pushed');
-    expect(envelopes[0].idempotencyKey).toBe(
-      'github:acme/payments:commit:abc123',
-    );
+    expect(envelopes[0].idempotencyKey).toBe('github:1:commit:abc123');
     expect(client.getCommitDetail).toHaveBeenCalledWith(
       'acme/payments',
       'tok',
@@ -1189,6 +1235,219 @@ describe('GithubCollector.poll', () => {
   });
 });
 
+describe('GithubCollector.poll — repo identity (ADR-0015)', () => {
+  let client: jest.Mocked<GithubClient>;
+  let connections: jest.Mocked<ConnectionsService>;
+  let audit: { record: jest.Mock };
+  let collector: GithubCollector;
+
+  beforeEach(() => {
+    client = {
+      mode: 'rest',
+      getRepoIdentity: jest.fn().mockResolvedValue(identity()),
+      listPullRequestsPage: jest
+        .fn()
+        .mockResolvedValue({ items: [], hasNextPage: false }),
+      listCommitsPage: jest.fn().mockResolvedValue(emptyCommitsPage()),
+    } as unknown as jest.Mocked<GithubClient>;
+    connections = {
+      setSyncCursors: jest.fn().mockResolvedValue(undefined),
+      setRateLimitState: jest.fn().mockResolvedValue(undefined),
+      setBackfillCompletedAt: jest.fn().mockResolvedValue(undefined),
+      updateConfig: jest.fn().mockResolvedValue(undefined),
+      setSyncHealth: jest.fn().mockResolvedValue(undefined),
+      recordRepoGeneration: jest.fn().mockResolvedValue(undefined),
+    } as unknown as jest.Mocked<ConnectionsService>;
+    audit = { record: jest.fn().mockResolvedValue(undefined) };
+    const secrets = {
+      resolve: jest.fn().mockResolvedValue('tok'),
+    } as unknown as jest.Mocked<SecretsService>;
+    collector = new GithubCollector(client, connections, secrets, audit);
+  });
+
+  it('stores the repo id the first time it is seen', async () => {
+    client.getRepoIdentity.mockResolvedValue(
+      identity({ id: '1446771523', fullName: 'athmahealth/cssd' }),
+    );
+
+    await collector.poll(baseConnection({ repoId: null }));
+
+    expect(connections.recordRepoGeneration).toHaveBeenCalledTimes(1);
+    expect(connections.recordRepoGeneration).toHaveBeenCalledWith(
+      'conn_1',
+      '1446771523',
+      null,
+    );
+    expect(audit.record).not.toHaveBeenCalled();
+    // First sighting keeps walking with the existing cursors.
+    expect(client.listPullRequestsPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('records a new generation and restarts the walk when the id changes', async () => {
+    client.getRepoIdentity.mockResolvedValue(identity({ id: '1446771523' }));
+    const connection = baseConnection({
+      repoId: '1359746320',
+      syncCursors: { prBackfillDone: true, prPage: 7 },
+    });
+
+    await collector.poll(connection);
+
+    expect(connections.recordRepoGeneration).toHaveBeenCalledTimes(1);
+    expect(connections.recordRepoGeneration).toHaveBeenCalledWith(
+      'conn_1',
+      '1446771523',
+      '1359746320',
+    );
+    // Walked from scratch: the PR backfill ran, not the incremental path,
+    // and from page 1.
+    expect(client.listPullRequestsPage).toHaveBeenCalledTimes(1);
+    expect(client.listPullRequestsPage.mock.calls[0][2].page).toBe(1);
+    // Resolved once per pass: the restart did not loop.
+    expect(client.getRepoIdentity).toHaveBeenCalledTimes(2);
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tenantId: 'tenant-a',
+        action: 'collectors.github_repo.regenerated',
+        targetId: 'conn_1',
+        metadata: {
+          connectionId: 'conn_1',
+          repoFullName: 'acme/payments',
+          previousRepoId: '1359746320',
+          repoId: '1446771523',
+        },
+      }),
+    );
+  });
+
+  it('changes nothing when the id matches', async () => {
+    client.getRepoIdentity.mockResolvedValue(identity({ id: '1446771523' }));
+
+    await collector.poll(baseConnection({ repoId: '1446771523' }));
+
+    expect(connections.recordRepoGeneration).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+    expect(client.getRepoIdentity).toHaveBeenCalledTimes(1);
+  });
+
+  describe('404 explained by the repo lifecycle (ADR-0016)', () => {
+    const destroy = {
+      documentId: 'd1',
+      organization: 'acme',
+      action: 'repo.destroy' as const,
+      repoId: '7',
+      repoFullName: 'acme/payments',
+      previousFullName: null,
+      actor: 'admin1',
+      occurredAt: new Date('2026-11-26T06:40:00Z'),
+    };
+    let lifecycle: { resolveMissing: jest.Mock };
+    beforeEach(() => {
+      lifecycle = { resolveMissing: jest.fn() };
+      const secrets = {
+        resolve: jest.fn().mockResolvedValue('tok'),
+      } as unknown as jest.Mocked<SecretsService>;
+      collector = new GithubCollector(
+        client,
+        connections,
+        secrets,
+        audit,
+        lifecycle as never,
+      );
+      client.getRepoIdentity.mockResolvedValue({ failure: 'not_found' });
+    });
+
+    it('a confirmed deletion retires the pass as skipped, not failed', async () => {
+      lifecycle.resolveMissing.mockResolvedValue({
+        kind: 'deleted',
+        event: destroy,
+      });
+
+      const result = await collector.poll(baseConnection({ repoId: '7' }));
+
+      expect(result).toEqual({ envelopes: [], skipped: 'repo-deleted' });
+      expect(lifecycle.resolveMissing).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'conn_1' }),
+        'acme/payments',
+      );
+      expect(connections.setSyncHealth).not.toHaveBeenCalled();
+      expect(client.listPullRequestsPage).not.toHaveBeenCalled();
+    });
+
+    it('an unexplained 404 keeps the existing failure (which blocks the digest)', async () => {
+      lifecycle.resolveMissing.mockResolvedValue({
+        kind: 'unexplained',
+        reason: 'no repository lifecycle event in the audit log',
+      });
+
+      const result = await collector.poll(baseConnection({ repoId: '7' }));
+
+      expect(result).toEqual({ envelopes: [], failed: true });
+      expect(connections.setSyncHealth).toHaveBeenCalledWith(
+        'conn_1',
+        expect.stringContaining('GitHub rejected a request'),
+      );
+    });
+
+    it('a move re-polls once under the new name, and never twice', async () => {
+      lifecycle.resolveMissing.mockResolvedValue({
+        kind: 'moved',
+        newFullName: 'acme/billing',
+        event: { ...destroy, action: 'repo.rename' },
+      });
+      (connections as unknown as { findById: jest.Mock }).findById = jest
+        .fn()
+        .mockResolvedValue(
+          baseConnection({
+            repoId: '7',
+            status: 'active',
+            config: { repoFullName: 'acme/billing' },
+          }),
+        );
+
+      const result = await collector.poll(baseConnection({ repoId: '7' }));
+
+      // The re-poll met another 404: it does not move again, it fails.
+      expect(lifecycle.resolveMissing).toHaveBeenCalledTimes(2);
+      expect(client.getRepoIdentity).toHaveBeenNthCalledWith(
+        2,
+        'acme/billing',
+        'tok',
+      );
+      expect(result).toEqual({ envelopes: [], failed: true });
+    });
+  });
+
+  it('keeps the failure behaviour on 404 when no lifecycle service is wired', async () => {
+    client.getRepoIdentity.mockResolvedValue({ failure: 'not_found' });
+
+    const result = await collector.poll(baseConnection());
+
+    expect(result).toEqual({ envelopes: [], failed: true });
+    expect(connections.setSyncHealth).toHaveBeenCalledWith(
+      'conn_1',
+      expect.stringContaining('GitHub rejected a request'),
+    );
+    expect(connections.recordRepoGeneration).not.toHaveBeenCalled();
+    expect(client.listPullRequestsPage).not.toHaveBeenCalled();
+  });
+
+  it('reports a rate-limited identity call as skipped and persists the cooldown', async () => {
+    const resumeAt = new Date(Date.now() + 60_000);
+    client.getRepoIdentity.mockResolvedValue({
+      failure: 'rate_limited',
+      resumeAt,
+    });
+
+    const result = await collector.poll(baseConnection());
+
+    expect(result).toEqual({ envelopes: [], skipped: 'rate-limited' });
+    expect(connections.setRateLimitState).toHaveBeenCalledWith('conn_1', {
+      resetAt: resumeAt.toISOString(),
+    });
+    expect(client.listPullRequestsPage).not.toHaveBeenCalled();
+  });
+});
+
 describe('GithubCollector.normalizeWebhook (push)', () => {
   const client = {
     searchIssues: jest.fn(),
@@ -1199,7 +1458,7 @@ describe('GithubCollector.normalizeWebhook (push)', () => {
 
   it('sets committedAt equal to authoredAt — push payloads carry one timestamp per commit, not separate author/committer dates', async () => {
     const body = JSON.stringify({
-      repository: { full_name: 'acme/payments' },
+      repository: { full_name: 'acme/payments', id: 99 },
       commits: [
         {
           id: 'abc123',
@@ -1226,6 +1485,39 @@ describe('GithubCollector.normalizeWebhook (push)', () => {
       filesChanged: 2,
     });
   });
+
+  it('emits no envelope, and warns, when no repository id resolves (never a raw event that cannot be projected)', async () => {
+    const warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    const noId = baseConnection({ repoId: null });
+    const push = JSON.stringify({
+      repository: { full_name: 'acme/payments' },
+      commits: [{ id: 'abc', message: 'm', timestamp: '2026-06-01T00:00:00Z' }],
+    });
+    const pr = JSON.stringify({
+      action: 'opened',
+      number: 7,
+      repository: { full_name: 'acme/payments' },
+      pull_request: { number: 7, title: 't', head: { ref: 'b' }, base: {} },
+    });
+
+    expect(
+      await collector.normalizeWebhook(noId, Buffer.from(push), {
+        'x-github-event': 'push',
+      }),
+    ).toEqual([]);
+    expect(
+      await collector.normalizeWebhook(noId, Buffer.from(pr), {
+        'x-github-event': 'pull_request',
+      }),
+    ).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn.mock.calls[0][0]).toEqual(
+      expect.stringContaining('acme/payments'),
+    );
+    warn.mockRestore();
+  });
 });
 
 /**
@@ -1242,6 +1534,7 @@ describe('GithubCollector.poll — collection mode changes', () => {
   function clientFor(mode: 'rest' | 'graphql') {
     return {
       mode,
+      getRepoIdentity: jest.fn().mockResolvedValue(identity()),
       listPullRequestsPage: jest.fn().mockResolvedValue({
         items: [],
         hasNextPage: false,

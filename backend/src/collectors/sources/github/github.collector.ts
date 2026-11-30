@@ -1,9 +1,10 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Connection } from '@prisma/client';
 import {
   CodeCommitPayload,
   CodePullRequestPayload,
 } from '../../../common/events/contracts';
+import { AUDIT_SINK, AuditSink } from '../../../common/audit/audit-sink';
 import { EventTypes } from '../../../common/events/event-types';
 import { newId } from '../../../common/id';
 import { SecretsService } from '../../../common/secrets/secrets.service';
@@ -27,7 +28,9 @@ import {
   GithubPullReviews,
   GithubReviewComments,
 } from './github.client';
+import { prIdempotencyKey } from '../../../common/github-repo-ref';
 import { buildCommitEnvelope } from './github-commit-envelope';
+import { GithubRepoLifecycleService } from './github-repo-lifecycle.service';
 import {
   GITHUB_SOURCE_CLIENT,
   GithubPageRef,
@@ -176,6 +179,8 @@ export class GithubCollector extends BaseSourceCollector {
     private readonly client: GithubSourceClient,
     private readonly connections: ConnectionsService,
     private readonly secrets: SecretsService,
+    @Optional() @Inject(AUDIT_SINK) private readonly audit?: AuditSink,
+    @Optional() private readonly lifecycle?: GithubRepoLifecycleService,
   ) {
     super();
   }
@@ -200,9 +205,15 @@ export class GithubCollector extends BaseSourceCollector {
     }
     const number = String(body.number ?? pr.number);
     const { eventType, state } = mapAction(body.action, Boolean(pr.merged));
+    const repoId = webhookRepoId(body, connection);
+    if (!repoId) {
+      this.warnNoRepoId(connection, 'pull_request', repoFullName);
+      return [];
+    }
 
     const payload: CodePullRequestPayload = {
       repoFullName,
+      repoId,
       externalNumber: number,
       title: pr.title ?? '',
       branch: pr.head?.ref ?? '',
@@ -227,15 +238,33 @@ export class GithubCollector extends BaseSourceCollector {
         pr.updated_at ?? pr.created_at,
         pr.user?.login,
         payload,
+        repoId,
       ),
     ];
+  }
+
+  /**
+   * A delivery whose repository id cannot be resolved (no `repository.id` in
+   * the body and the connection has none yet) is dropped, not stored: the
+   * projector rejects a code event without an id, and a raw event that can
+   * never be projected would still be marked normalized (ADR-0015). The poller
+   * collects the same data once the id is resolved.
+   */
+  private warnNoRepoId(
+    connection: Connection,
+    eventType: string,
+    repoFullName: string,
+  ): void {
+    this.logger.warn(
+      `[tenant ${connection.tenantId}] dropped ${eventType} webhook for ${repoFullName} (connection ${connection.id}): no repository id yet`,
+    );
   }
 
   /**
    * `push` webhook → one `code.commit.pushed` envelope per commit. GitHub push
    * payloads carry file lists but NOT per-commit LOC — additions/deletions stay
    * 0 until a per-commit detail call enriches them. Deterministic idempotency:
-   * repo+sha (matches backfilled commits, so webhook + poll converge).
+   * repoId+sha (matches backfilled commits, so webhook + poll converge).
    */
   private normalizePush(
     connection: Connection,
@@ -247,6 +276,11 @@ export class GithubCollector extends BaseSourceCollector {
       ? body.commits
       : [];
     if (!repoFullName || commits.length === 0) {
+      return [];
+    }
+    const repoId = webhookRepoId(body, connection);
+    if (!repoId) {
+      this.warnNoRepoId(connection, 'push', repoFullName);
       return [];
     }
     return commits
@@ -262,6 +296,7 @@ export class GithubCollector extends BaseSourceCollector {
           typeof c.timestamp === 'string' ? c.timestamp : this.nowIso();
         const payload: CodeCommitPayload = {
           repoFullName,
+          repoId,
           sha: c.id as string,
           message: typeof c.message === 'string' ? c.message : '',
           authorLogin:
@@ -278,6 +313,7 @@ export class GithubCollector extends BaseSourceCollector {
           'webhook',
           repoFullName,
           payload,
+          repoId,
         );
       });
   }
@@ -296,8 +332,8 @@ export class GithubCollector extends BaseSourceCollector {
       repoFullName?: string;
       backfillSince?: string;
     };
-    const repoFullName = config.repoFullName;
-    if (!repoFullName) {
+    const configuredName = config.repoFullName;
+    if (!configuredName) {
       return { envelopes: [], skipped: 'not-configured' };
     }
 
@@ -327,6 +363,81 @@ export class GithubCollector extends BaseSourceCollector {
       return { envelopes: [], skipped: 'no-credential' };
     }
 
+    // ADR-0015: the repository's GitHub id is its identity. Resolved every poll
+    // so a repo deleted and recreated under the same name is noticed.
+    const identity = await this.client.getRepoIdentity(configuredName, token);
+    if (identity.failure === 'rate_limited') {
+      if (identity.resumeAt) {
+        await this.connections.setRateLimitState(connection.id, {
+          resetAt: identity.resumeAt.toISOString(),
+        });
+      }
+      return { envelopes: [], skipped: 'rate-limited' };
+    }
+    // A 404 is explained by the org audit log where it can be (ADR-0016): a
+    // destroyed repository retires the connection, which then no longer
+    // counts as failing; a rename or transfer moves it and collects under the
+    // new name in the same pass. Anything unexplained keeps the failure below.
+    if (identity.failure === 'not_found' && this.lifecycle) {
+      const verdict = await this.lifecycle.resolveMissing(
+        connection,
+        configuredName,
+      );
+      if (verdict.kind === 'deleted') {
+        return { envelopes: [], skipped: 'repo-deleted' };
+      }
+      if (verdict.kind === 'moved' && !options.afterMove) {
+        const moved = await this.connections.findById(connection.id);
+        if (moved?.status === 'active') {
+          return this.poll(moved, { ...options, afterMove: true });
+        }
+        return { envelopes: [] };
+      }
+    }
+    if (identity.failure || !identity.id) {
+      await this.connections.setSyncHealth(
+        connection.id,
+        'GitHub rejected a request. Common causes, in rough order: the query was too large or slow for GitHub to serve (large repos), a network interruption between here and GitHub, or token scope / repository access / a renamed repo. Check the collector log for this connection for the specific response.',
+      );
+      return { envelopes: [], failed: true };
+    }
+    const repoId = identity.id;
+    // GitHub's canonical name labels every envelope this pass mints, so the
+    // alias connections of a renamed repo (prr / pas) converge on one label
+    // as well as on one id-based key. The configured name stays for logs.
+    const repoFullName = identity.fullName ?? configuredName;
+    if (connection.repoId !== repoId) {
+      await this.connections.recordRepoGeneration(
+        connection.id,
+        repoId,
+        connection.repoId ?? null,
+      );
+      if (connection.repoId) {
+        this.logger.warn(
+          `[tenant ${connection.tenantId}] ${configuredName}: repository id changed ${connection.repoId} → ${repoId} (deleted and recreated); walking the new repository from scratch`,
+        );
+        await this.audit?.record({
+          tenantId: connection.tenantId,
+          actorType: 'system',
+          action: 'collectors.github_repo.regenerated',
+          targetType: 'connection',
+          targetId: connection.id,
+          metadata: {
+            connectionId: connection.id,
+            repoFullName: configuredName,
+            previousRepoId: connection.repoId,
+            repoId,
+          },
+        });
+        // The recursive pass sees a matching id, so it cannot re-enter here.
+        return this.poll({ ...connection, repoId, syncCursors: {} }, options);
+      }
+    }
+
+    // The id resolved above, carried down to every envelope this walk mints
+    // (the stored `connection.repoId` is still NULL on the first poll after
+    // the org sync, so it cannot be read from `connection` itself).
+    const walked: Connection = { ...connection, repoId };
     const cursors: GithubSyncCursors = {
       ...((connection.syncCursors as GithubSyncCursors | null) ?? {}),
     };
@@ -334,14 +445,14 @@ export class GithubCollector extends BaseSourceCollector {
 
     const prResult = cursors.prBackfillDone
       ? await this.incrementalPullRequests(
-          connection,
+          walked,
           repoFullName,
           token,
           cursors,
           budgets.pr,
         )
       : await this.backfillPullRequests(
-          connection,
+          walked,
           repoFullName,
           token,
           cursors,
@@ -355,7 +466,7 @@ export class GithubCollector extends BaseSourceCollector {
 
     if (!rateLimitedUntil) {
       const commitResult = await this.syncCommits(
-        connection,
+        walked,
         repoFullName,
         token,
         cursors,
@@ -568,7 +679,7 @@ export class GithubCollector extends BaseSourceCollector {
    * a GraphQL cursor is opaque — so a mode change **restarts that entity's
    * walk** from the top instead. That is safe and cheap rather than
    * destructive: every envelope keys idempotently
-   * (`github:{repo}:commit:{sha}`, api/README.md §5), so a re-walk converges
+   * (`github:{repoId}:commit:{sha}`, api/README.md §5), so a re-walk converges
    * on the rows already stored instead of duplicating them.
    *
    * It is logged loudly because the one unacceptable outcome is for it to
@@ -978,6 +1089,7 @@ export class GithubCollector extends BaseSourceCollector {
       pr.merged_at ?? pr.updated_at ?? pr.created_at,
       pr.user?.login,
       payload,
+      requireRepoId(connection, repoFullName),
     );
   }
 
@@ -1020,23 +1132,29 @@ export class GithubCollector extends BaseSourceCollector {
         // keyed on something invented.
         .filter((c) => Boolean(c.sha))
         .map((c) =>
-          this.commitEnvelope(connection, mode, repoFullName, {
+          this.commitEnvelope(
+            connection,
+            mode,
             repoFullName,
-            sha: c.sha,
-            message: c.message,
-            authorLogin: c.authorLogin,
-            authorName: c.authorName,
-            authorEmail: c.authorEmail,
-            // Falls back to collection time only if GitHub returned no date at
-            // all; `occurredAt` is required and a commit without one cannot be
-            // bucketed onto any day.
-            authoredAt: c.authoredAt ?? this.nowIso(),
-            committedAt: c.committedAt,
-            additions: c.additions,
-            deletions: c.deletions,
-            filesChanged: c.filesChanged,
-            parentCount: c.parentCount,
-          }),
+            {
+              repoFullName,
+              sha: c.sha,
+              message: c.message,
+              authorLogin: c.authorLogin,
+              authorName: c.authorName,
+              authorEmail: c.authorEmail,
+              // Falls back to collection time only if GitHub returned no date at
+              // all; `occurredAt` is required and a commit without one cannot be
+              // bucketed onto any day.
+              authoredAt: c.authoredAt ?? this.nowIso(),
+              committedAt: c.committedAt,
+              additions: c.additions,
+              deletions: c.deletions,
+              filesChanged: c.filesChanged,
+              parentCount: c.parentCount,
+            },
+            requireRepoId(connection, repoFullName),
+          ),
         )
     );
   }
@@ -1070,7 +1188,13 @@ export class GithubCollector extends BaseSourceCollector {
       filesChanged: detail?.filesChanged,
       parentCount: commitParentCount(commit) ?? detail?.parentCount,
     };
-    return this.commitEnvelope(connection, mode, repoFullName, payload);
+    return this.commitEnvelope(
+      connection,
+      mode,
+      repoFullName,
+      payload,
+      requireRepoId(connection, repoFullName),
+    );
   }
 
   private commitEnvelope(
@@ -1078,11 +1202,13 @@ export class GithubCollector extends BaseSourceCollector {
     mode: CollectionMode,
     repoFullName: string,
     payload: CodeCommitPayload,
+    repoId: string,
   ): CanonicalEnvelope {
     return buildCommitEnvelope({
       connectionId: connection.id,
       mode,
       repoFullName,
+      repoId,
       payload,
       collectedAt: this.nowIso(),
     });
@@ -1097,12 +1223,13 @@ export class GithubCollector extends BaseSourceCollector {
     occurredAt: string,
     actorLogin: string | undefined,
     payload: CodePullRequestPayload,
+    repoId: string,
   ): CanonicalEnvelope {
     return {
       schemaVersion: '1.0',
       eventId: newId(),
       // Deterministic so webhook + poll converge.
-      idempotencyKey: `github:${repoFullName}:pr:${number}:${eventType}`,
+      idempotencyKey: prIdempotencyKey(repoId, number, eventType),
       sourceSystem: 'github',
       connectionId: connection.id,
       collectionMode: mode,
@@ -1113,11 +1240,36 @@ export class GithubCollector extends BaseSourceCollector {
         repo: repoFullName,
         pr_number: number,
         org: repoFullName.split('/')[0] ?? '',
+        repo_id: repoId,
       },
       actor: { sourceLogin: actorLogin },
-      data: payload as unknown as Record<string, unknown>,
+      data: { ...payload, repoId } as unknown as Record<string, unknown>,
     };
   }
+}
+
+/** The id the poll resolved for this pass; a poll envelope never exists without one. */
+function requireRepoId(connection: Connection, repoFullName: string): string {
+  if (!connection.repoId) {
+    throw new Error(`no repo id resolved for ${repoFullName}`);
+  }
+  return connection.repoId;
+}
+
+/**
+ * The repository id a webhook delivery names (`repository.id`, a number), else
+ * the connection's stored one. Never invented: absent both, the caller drops the
+ * event with a warning (a code event without an id cannot be projected).
+ */
+function webhookRepoId(
+  body: { repository?: { id?: unknown } },
+  connection: Connection,
+): string | undefined {
+  const id = body.repository?.id;
+  if (typeof id === 'number' || (typeof id === 'string' && id !== '')) {
+    return String(id);
+  }
+  return connection.repoId ?? undefined;
 }
 
 /**

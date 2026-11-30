@@ -55,7 +55,7 @@ const DEFAULT_LIMIT = 500;
  * exist, whose idempotency key is already burned, so a re-ingestion would be
  * dropped before reaching the projector and a direct write is the only route
  * left. These commits were *never ingested at all* — no raw event carries
- * `github:{repo}:commit:{sha}` — so they ingest normally, and the recovered
+ * `github:{repoId}:commit:{sha}` — so they ingest normally, and the recovered
  * year keeps the same lineage guarantee as everything else. It also makes the
  * job safely re-runnable: a commit already collected from the default branch
  * is dropped as a duplicate, counted as `alreadyPresent` rather than
@@ -172,7 +172,12 @@ export class GithubPrCommitBackfillService {
         }
         const ingested = await this.ingestion.ingest(
           tenantId,
-          this.commitEnvelope(connection.id, pr.repoFullName, commit),
+          this.commitEnvelope(
+            connection.id,
+            pr.repoFullName,
+            pr.repoId,
+            commit,
+          ),
         );
         if (ingested.status === 'accepted') {
           commitsIngested++;
@@ -244,6 +249,7 @@ export class GithubPrCommitBackfillService {
   private commitEnvelope(
     connectionId: string,
     repoFullName: string,
+    repoId: string,
     commit: {
       sha: string;
       message: string;
@@ -277,6 +283,7 @@ export class GithubPrCommitBackfillService {
       connectionId,
       mode: 'backfill',
       repoFullName,
+      repoId,
       payload,
     });
   }

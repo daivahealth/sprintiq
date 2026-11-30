@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Connection, GithubPushRange } from '@prisma/client';
 import { AUDIT_SINK, AuditSink } from '../../../common/audit/audit-sink';
 import { forEachBounded } from '../../../common/concurrency';
+import { commitKey } from '../../../common/github-repo-ref';
 import { CodeCommitPayload } from '../../../common/events/contracts';
 import { EventTypes } from '../../../common/events/event-types';
 import { newId } from '../../../common/id';
@@ -32,7 +33,6 @@ import {
 import {
   buildCommitEnvelope,
   buildCommitBranchEnvelope,
-  commitIdempotencyKey,
 } from './github-commit-envelope';
 import {
   branchHistorySettings,
@@ -540,6 +540,7 @@ export class GithubAuditSyncService {
         id: true,
         connectionId: true,
         repoFullName: true,
+        repoId: true,
         ref: true,
         commitOutcomes: true,
         updatedAt: true,
@@ -557,6 +558,7 @@ export class GithubAuditSyncService {
           buildCommitBranchEnvelope({
             connectionId: r.connectionId,
             repoFullName: r.repoFullName,
+            repoId: r.repoId,
             branch: r.ref,
             sha: o.sha,
             // When the range completed: the best record of when the commit
@@ -1770,6 +1772,11 @@ export class GithubAuditSyncService {
     const branch = await this.client.getDefaultBranch(repo, token);
     this.chargeCore(ctx, branch.rateLimit);
     if (!branch.name) return this.seedFailure(ctx, repo, branch.failure);
+    // ADR-0015: ref tips and ranges are keyed on the repo id. The connection
+    // may predate the first poll that resolves it, so the id GitHub just
+    // returned for this repo is the fallback; neither means we cannot key it.
+    const repoId = connection.repoId ?? branch.id;
+    if (!repoId) return this.seedFailure(ctx, repo, 'failed');
     if (ctx.stopForBudget) return 'budget';
     const refs = await this.client.listHeadRefs(repo, token);
     this.chargeCore(ctx, refs.rateLimit);
@@ -1793,6 +1800,7 @@ export class GithubAuditSyncService {
       id: newId(),
       tenantId: ctx.tenantId,
       repoFullName: repo,
+      repoId,
       seenAt: ctx.now,
       ...t,
     }));
@@ -1809,6 +1817,7 @@ export class GithubAuditSyncService {
             runId: ctx.runId,
             connectionId: connection.id,
             repoFullName: repo,
+            repoId,
             ref: r.ref,
             baseSha: r.baseSha ?? null,
             baseRef: r.baseRef ?? null,
@@ -1984,6 +1993,9 @@ export class GithubAuditSyncService {
       registration.wouldRegister.push(repo);
       return { ok: true };
     }
+    // ADR-0015: no repo id, no identity to key the tips and ranges on.
+    const repoId = branch.id;
+    if (!repoId) return this.registrationFailure(ctx, repo, 'failed');
     if (ctx.stopForBudget) return { ok: false, error: BUDGET_NOT_PLANNED };
     const refs = await this.client.listHeadRefs(repo, token);
     this.chargeCore(ctx, refs.rateLimit);
@@ -1997,6 +2009,7 @@ export class GithubAuditSyncService {
       name: repo,
       config: { repoFullName: repo, backfillSince },
       secretRef,
+      repoId,
     });
     ctx.repos.set(repo, connection);
     counters.reposRegistered++;
@@ -2020,6 +2033,7 @@ export class GithubAuditSyncService {
       id: newId(),
       tenantId: ctx.tenantId,
       repoFullName: repo,
+      repoId,
       seenAt: ctx.now,
       ...t,
     }));
@@ -2036,6 +2050,7 @@ export class GithubAuditSyncService {
             runId: ctx.runId,
             connectionId: connection.id,
             repoFullName: repo,
+            repoId,
             ref: r.ref,
             baseSha: r.baseSha ?? null,
             baseRef: r.baseRef ?? null,
@@ -2094,7 +2109,15 @@ export class GithubAuditSyncService {
       where: { tenantId: ctx.tenantId, repoFullName: repo },
     });
     const marker = stored.find((t) => t.ref === DEFAULT_BRANCH_MARKER);
-    if (!marker) {
+    // ADR-0015: tips stored under another repo id belong to a deleted-and-
+    // recreated predecessor. Diffing against them would plan ranges from the
+    // old repo's shas, and upserting under the new id would leave both
+    // generations side by side — so such a repo is treated as unseen and
+    // reseeded (seedRepo deletes the name's tips and writes the new ones).
+    const staleGeneration =
+      !!connection.repoId &&
+      stored.some((t) => t.repoId && t.repoId !== connection.repoId);
+    if (!marker || staleGeneration) {
       // Never seen (org-synced, registered by hand, or cleared for a history
       // re-read): seed, and in ingest mode read each branch's own history —
       // which also covers the push that revealed it.
@@ -2125,6 +2148,9 @@ export class GithubAuditSyncService {
       return { ok: false, error: refs.failure ?? 'failed' };
     }
     ctx.counters.compareCandidatesNaive += documentIds.length;
+    // Stored tips are repo-id keyed (NOT NULL); the connection's id is fresher
+    // when a poll has seen a delete-and-recreate.
+    const repoId = connection.repoId ?? marker.repoId;
 
     const diff = diffTips(
       repo,
@@ -2151,6 +2177,7 @@ export class GithubAuditSyncService {
             runId: ctx.runId,
             connectionId: connection.id,
             repoFullName: repo,
+            repoId,
             ref: r.ref,
             baseSha: r.baseSha ?? null,
             baseRef: r.baseRef ?? null,
@@ -2164,9 +2191,9 @@ export class GithubAuditSyncService {
       for (const u of diff.upserts) {
         await tx.githubRefTip.upsert({
           where: {
-            tenantId_repoFullName_ref: {
+            tenantId_repoId_ref: {
               tenantId: ctx.tenantId,
-              repoFullName: repo,
+              repoId,
               ref: u.ref,
             },
           },
@@ -2174,11 +2201,12 @@ export class GithubAuditSyncService {
             id: newId(),
             tenantId: ctx.tenantId,
             repoFullName: repo,
+            repoId,
             ref: u.ref,
             sha: u.sha,
             seenAt: ctx.now,
           },
-          update: { sha: u.sha, seenAt: ctx.now },
+          update: { repoFullName: repo, sha: u.sha, seenAt: ctx.now },
         });
       }
       if (diff.deletes.length > 0) {
@@ -2333,7 +2361,7 @@ export class GithubAuditSyncService {
       let stoppedForBudget = false;
       for (const c of compared.commits) {
         if (!c.authorLogin) ctx.counters.commitsWithoutLogin++;
-        const key = commitIdempotencyKey(range.repoFullName, c.sha);
+        const key = commitKey(range.repoId, c.sha);
         if (ctx.seenKeys.has(key)) {
           alreadyPresent++;
           outcomes.push({ sha: c.sha, outcome: 'alreadyPresent' });
@@ -2440,6 +2468,7 @@ export class GithubAuditSyncService {
             connectionId: connection.id,
             mode: 'poll',
             repoFullName: range.repoFullName,
+            repoId: range.repoId,
             payload,
             extraRefs: {
               ref: range.ref,
@@ -2499,6 +2528,7 @@ export class GithubAuditSyncService {
             buildCommitBranchEnvelope({
               connectionId: connection.id,
               repoFullName: range.repoFullName,
+              repoId: range.repoId,
               branch: range.ref,
               sha: c.sha,
               observedAt,
@@ -2613,9 +2643,9 @@ export class GithubAuditSyncService {
   ): Promise<Set<string> | undefined> {
     const marker = await this.prisma.githubRefTip.findUnique({
       where: {
-        tenantId_repoFullName_ref: {
+        tenantId_repoId_ref: {
           tenantId: ctx.tenantId,
-          repoFullName: range.repoFullName,
+          repoId: range.repoId,
           ref: DEFAULT_BRANCH_MARKER,
         },
       },
