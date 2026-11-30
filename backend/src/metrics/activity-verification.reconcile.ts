@@ -110,6 +110,7 @@ export interface ReconciliationResult {
 /** The stored-row shapes the reconciler reads (subset of the Prisma models). */
 export interface DbCommit {
   repoFullName: string;
+  repoId: string;
   sha: string;
   message: string;
   authorLogin: string | null;
@@ -123,6 +124,7 @@ export interface DbCommit {
 
 export interface DbPullRequest {
   repoFullName: string;
+  repoId: string;
   externalNumber: string;
   title: string;
   branch: string;
@@ -137,6 +139,7 @@ export interface DbPullRequest {
 export interface DbReview {
   externalId: string;
   repoFullName: string;
+  repoId: string;
   externalNumber: string;
   reviewerLogin: string | null;
   isBot: boolean;
@@ -202,7 +205,73 @@ function sameLogin(a?: string | null, b?: string | null): boolean {
   return canonicalLogin(a) === canonicalLogin(b);
 }
 
-export function reconcileActivity(input: ReconcileInput): ReconciliationResult {
+/**
+ * GitHub only answers about the repo that holds a name TODAY. Stored rows of a
+ * deleted repo under the same name (athmahealth/cssd: 1359746320, then
+ * 1446771523) are not on GitHub to be found, so they are left out rather than
+ * reported missing; a repo whose connection has no repo id is not compared at
+ * all and is reported (ADR-0015). Repos absent from `currentRepoIds` (or no
+ * map at all) are compared as before.
+ */
+export function currentGenerationOnly<
+  T extends { repoFullName: string; repoId: string },
+>(rows: T[], currentRepoIds: Record<string, string | null> | undefined): T[] {
+  if (!currentRepoIds) return rows;
+  return rows.filter((r) => {
+    if (!(r.repoFullName in currentRepoIds)) return true;
+    const current = currentRepoIds[r.repoFullName];
+    return current !== null && r.repoId === current;
+  });
+}
+
+/** Collected repos whose connection has no repo id: skipped, never compared. */
+function reposWithoutId(
+  currentRepoIds: Record<string, string | null> | undefined,
+): Set<string> {
+  return new Set(
+    Object.entries(currentRepoIds ?? {})
+      .filter(([, id]) => id === null)
+      .map(([repo]) => repo),
+  );
+}
+
+export function reconcileActivity(raw: ReconcileInput): ReconciliationResult {
+  const ids = raw.github.coverage.currentRepoIds;
+  const skipped = reposWithoutId(ids);
+  const live = <T extends { repoFullName: string }>(rows: T[]) =>
+    rows.filter((r) => !skipped.has(r.repoFullName));
+  const input: ReconcileInput = {
+    ...raw,
+    db: {
+      commits: currentGenerationOnly(raw.db.commits, ids),
+      pullRequests: currentGenerationOnly(raw.db.pullRequests, ids),
+      reviews: currentGenerationOnly(raw.db.reviews, ids),
+    },
+    dbByKey: {
+      commits: currentGenerationOnly(raw.dbByKey.commits, ids),
+      pullRequests: currentGenerationOnly(raw.dbByKey.pullRequests, ids),
+      reviews: currentGenerationOnly(raw.dbByKey.reviews, ids),
+    },
+    github: {
+      ...raw.github,
+      commits: live(raw.github.commits),
+      pullRequests: live(raw.github.pullRequests),
+      reviews: live(raw.github.reviews),
+      unverified: [
+        ...raw.github.unverified,
+        ...[...skipped].sort().flatMap((repoFullName) =>
+          (['commits', 'pull_requests', 'reviews'] as const).map((kind) => ({
+            kind,
+            repoFullName,
+            reason: 'no_repo_id' as const,
+            detail:
+              'This repository’s connection has no GitHub repository id, so its stored rows cannot be told apart from an earlier repository of the same name; it was not compared.',
+          })),
+        ),
+      ],
+    },
+    commitLookups: live(raw.commitLookups),
+  };
   const unverified = dedupeScopes(input.github.unverified);
   const items: DiscrepancyItem[] = [];
   const commits = reconcileCommits(input, unverified, items);
@@ -792,7 +861,7 @@ function reconcilePulls(
   items: DiscrepancyItem[],
 ): CategoryCounts {
   const counts = emptyCounts();
-  const key = (repo: string, n: string) => `${repo}#${n}`;
+  const key = (repo: string, n: string) => `${repo}#${n}`; // live GitHub compare: current generation only (ADR-0015)
   const attributed = new Map(
     input.db.pullRequests.map((p) => [
       key(p.repoFullName, p.externalNumber),
@@ -1151,8 +1220,8 @@ function reviewDiffs(db: DbReview, gh: VerifiedReview): FieldDiff[] {
   if (db.repoFullName !== gh.repoFullName || db.externalNumber !== gh.number) {
     diffs.push({
       field: 'pullRequest',
-      db: `${db.repoFullName}#${db.externalNumber}`,
-      github: `${gh.repoFullName}#${gh.number}`,
+      db: `${db.repoFullName}#${db.externalNumber}`, // live GitHub compare: current generation only (ADR-0015)
+      github: `${gh.repoFullName}#${gh.number}`, // live GitHub compare: current generation only (ADR-0015)
     });
   }
   return diffs;

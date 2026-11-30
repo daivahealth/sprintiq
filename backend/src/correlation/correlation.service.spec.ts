@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { EventBus } from '../common/events/event-bus';
 import { PrismaService } from '../database/prisma.service';
+import { CodeService } from '../modules/code/code.service';
 import { PlanningService } from '../modules/planning/planning.service';
 import { CorrelationService } from './correlation.service';
 
@@ -21,6 +22,7 @@ function pr(overrides: Record<string, unknown> = {}) {
     id: 'pr_1',
     tenantId: 'tenant-a',
     repoFullName: 'athmahealth/api',
+    repoId: '1446771523',
     externalNumber: '42',
     title: 'ACT-1234 fix bug',
     branch: 'feature/ACT-1234',
@@ -66,6 +68,7 @@ describe('CorrelationService.reconcileOrphans', () => {
       prisma as unknown as PrismaService,
       eventBus,
       planning,
+      {} as CodeService,
     );
   });
 
@@ -84,7 +87,8 @@ describe('CorrelationService.reconcileOrphans', () => {
         data: expect.objectContaining({
           tenantId: 'tenant-a',
           edgeType: 'pr_implements_story',
-          fromId: 'athmahealth/api#42',
+          // A legacy name-ref orphan resolves to an id-ref edge (ADR-0015).
+          fromId: '1446771523#42',
           toId: 'story_1',
         }),
       }),
@@ -204,5 +208,138 @@ describe('CorrelationService.reconcileOrphans', () => {
       },
       take: 500,
     });
+  });
+});
+
+/**
+ * Correlation refs on repo id (ADR-0015). athmahealth/cssd was repo
+ * 1359746320 until 2026-11-05 and is 1446771523 now: a `name#n` ref merged
+ * the two repos' PR #1. New edges carry `{repoId}#{n}`; a filter by repo NAME
+ * maps the name to every repo id it has labelled, so it keeps both generations.
+ */
+describe('CorrelationService — refs on repo id', () => {
+  const tenant = 'tenant-a';
+  function setup(links: { fromId: string; toId: string }[] = []) {
+    const prisma = {
+      correlationLink: {
+        findMany: jest.fn().mockResolvedValue(links),
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue(undefined),
+        update: jest.fn().mockResolvedValue(undefined),
+      },
+      orphan: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue(undefined),
+      },
+    };
+    const planning = {
+      findByKey: jest.fn().mockResolvedValue({ id: 'story_1' }),
+      listBugStoryIds: jest.fn().mockResolvedValue(['bug_old', 'bug_new']),
+      listStoryIdsForProjects: jest.fn().mockResolvedValue(['bug_old']),
+    };
+    const code = {
+      repoIdsByName: jest
+        .fn()
+        .mockResolvedValue(
+          new Map([['athmahealth/cssd', ['1359746320', '1446771523']]]),
+        ),
+      repoNamesByIds: jest.fn().mockResolvedValue(
+        new Map([
+          ['1359746320', ['athmahealth/cssd']],
+          ['1446771523', ['athmahealth/cssd']],
+          ['1271020243', ['prr/pas', 'prr/prr']],
+        ]),
+      ),
+    };
+    const service = new CorrelationService(
+      prisma as unknown as PrismaService,
+      { subscribe: jest.fn() } as unknown as EventBus,
+      planning as unknown as PlanningService,
+      code as unknown as CodeService,
+    );
+    return { service, prisma, planning, code };
+  }
+
+  const prEvent = (payload: Record<string, unknown>) =>
+    ({
+      type: 'code.pull_request.merged',
+      tenantId: tenant,
+      connectionId: 'c1',
+      sourceEventIds: ['raw_1'],
+      occurredAt: new Date(),
+      payload: {
+        repoId: '1446771523',
+        repoFullName: 'athmahealth/cssd',
+        externalNumber: '1',
+        title: 'ACT-1 fix',
+        branch: 'feature/ACT-1',
+        ...payload,
+      },
+    }) as never;
+
+  it('writes the link from {repoId}#{n}, never the repo name', async () => {
+    const { service, prisma } = setup();
+    await (
+      service as unknown as { correlatePullRequest: (e: never) => Promise<void> }
+    ).correlatePullRequest(prEvent({}));
+    expect(prisma.correlationLink.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        tenantId: tenant,
+        fromType: 'pull_request',
+        fromId: '1446771523#1',
+        toId: 'story_1',
+        sourceEventId: 'raw_1',
+      }),
+    });
+  });
+
+  it('writes an orphan as {repoId}#{n}', async () => {
+    const { service, prisma } = setup();
+    await (
+      service as unknown as { correlatePullRequest: (e: never) => Promise<void> }
+    ).correlatePullRequest(prEvent({ title: 'no key', branch: 'main' }));
+    expect(prisma.orphan.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        tenantId: tenant,
+        nodeRef: '1446771523#1',
+        reason: 'no_key',
+      }),
+    });
+  });
+
+  it('a repo NAME filter keeps the links of every generation of that name', async () => {
+    const { service, code } = setup([
+      { fromId: '1359746320#1', toId: 'bug_old' },
+      { fromId: '1446771523#1', toId: 'bug_new' },
+      { fromId: '999#1', toId: 'bug_new' },
+    ]);
+    const byRepo = await service.bugStoryIdsByRepo(tenant, [
+      'athmahealth/cssd',
+    ]);
+    expect([...(byRepo.get('athmahealth/cssd') ?? [])].sort()).toEqual([
+      'bug_new',
+      'bug_old',
+    ]);
+    expect(code.repoIdsByName).toHaveBeenCalledWith(tenant, [
+      'athmahealth/cssd',
+    ]);
+  });
+
+  it('reposLinkedToProjects answers in repo names, one per name', async () => {
+    const { service, code } = setup([
+      { fromId: '1359746320#1', toId: 'bug_old' },
+      { fromId: '1446771523#4', toId: 'bug_old' },
+      { fromId: '1271020243#5', toId: 'bug_old' },
+    ]);
+    expect(await service.reposLinkedToProjects(tenant, ['ACT'])).toEqual([
+      'athmahealth/cssd',
+      'prr/pas',
+      'prr/prr',
+    ]);
+    expect(code.repoNamesByIds).toHaveBeenCalledWith(tenant, [
+      '1359746320',
+      '1446771523',
+      '1271020243',
+    ]);
   });
 });

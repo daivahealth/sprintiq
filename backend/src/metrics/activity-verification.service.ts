@@ -7,6 +7,7 @@ import { DeveloperIdentityService } from '../correlation/developer-identity.serv
 import { CodeService } from '../modules/code/code.service';
 import {
   ReconciliationResult,
+  currentGenerationOnly,
   reconcileActivity,
 } from './activity-verification.reconcile';
 
@@ -108,17 +109,21 @@ export class ActivityVerificationService {
       hintRepos,
     });
 
+    const currentRepoIds = snapshot.coverage.currentRepoIds;
     const [commitsByKey, pullsByKey, reviewsByKey] = await Promise.all([
       this.code.findCommitsByShas(
         tenantId,
         snapshot.commits.map((c) => c.sha),
       ),
+      // GitHub names a PR by today's repo; the stored row is looked up on
+      // that repo's current id (ADR-0015). A repo with no id is skipped (the
+      // reconciler reports it).
       this.code.findPullRequestsByNumbers(
         tenantId,
-        snapshot.pullRequests.map((p) => ({
-          repoFullName: p.repoFullName,
-          externalNumber: p.number,
-        })),
+        snapshot.pullRequests.flatMap((p) => {
+          const repoId = currentRepoIds?.[p.repoFullName];
+          return repoId ? [{ repoId, externalNumber: p.number }] : [];
+        }),
       ),
       this.code.findReviewsByExternalIds(
         tenantId,
@@ -129,7 +134,7 @@ export class ActivityVerificationService {
     const returned = new Set(
       snapshot.commits.map((c) => `${c.repoFullName} ${c.sha}`),
     );
-    const unreturned = db.commits.filter(
+    const unreturned = currentGenerationOnly(db.commits, currentRepoIds).filter(
       (c) => !returned.has(`${c.repoFullName} ${c.sha}`),
     );
     const toLookUp = unreturned.slice(0, LOOKUP_CAP);

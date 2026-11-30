@@ -5,8 +5,10 @@ const commit = (
   at: string,
   message = 'msg',
   repo = 'acme/ehr',
+  repoId = '9001',
 ) => ({
   repoFullName: repo,
+  repoId,
   sha,
   message,
   additions: 0,
@@ -20,8 +22,10 @@ const link = (
   branch: string,
   seen = '2026-10-14T06:00:00Z',
   repoFullName = 'acme/ehr',
+  repoId = '9001',
 ) => ({
   repoFullName,
+  repoId,
   branch,
   sha,
   firstSeenAt: new Date(seen),
@@ -35,12 +39,28 @@ const story = (externalKey: string) => ({
 });
 
 describe('ticketKeysByCommit', () => {
+  it('keys commits by repo id: one SHA in a deleted repo and its same-name recreation stays two commits (ADR-0015)', () => {
+    const keys = ticketKeysByCommit(
+      [
+        commit('a', '2026-10-14T05:00:00Z', 'tidy', 'athmahealth/cssd', '1359746320'),
+        commit('a', '2026-11-06T05:00:00Z', 'tidy', 'athmahealth/cssd', '1446771523'),
+      ],
+      [
+        link('a', 'ACT-1-old', '2026-10-14T06:00:00Z', 'athmahealth/cssd', '1359746320'),
+        link('a', 'ACT-2-new', '2026-11-06T06:00:00Z', 'athmahealth/cssd', '1446771523'),
+      ],
+    );
+    expect([...keys.get('1359746320@a')!.credited.keys()]).toEqual(['ACT-1']);
+    expect([...keys.get('1446771523@a')!.credited.keys()]).toEqual(['ACT-2']);
+  });
+
+
   it('reads keys from the commit message and from the branch it was first seen on', () => {
     const keys = ticketKeysByCommit(
       [commit('a', '2026-10-14T05:00:00Z', 'ACT-1 fix login')],
       [link('a', 'feature/AS2-7-export'), link('a', 'develop')],
     );
-    const forA = keys.get('acme/ehr@a');
+    const forA = keys.get('9001@a');
     expect([...(forA?.credited.get('ACT-1') ?? [])]).toEqual(['message']);
     expect([...(forA?.credited.get('AS2-7') ?? [])]).toEqual(['branch']);
     expect(forA?.inherited.size).toBe(0);
@@ -58,7 +78,7 @@ describe('ticketKeysByCommit', () => {
         link('a', 'ACT-3-popup-4.61.x', '2026-10-17T00:00:00Z'),
       ],
     );
-    const forA = keys.get('acme/ehr@a')!;
+    const forA = keys.get('9001@a')!;
     expect([...forA.credited.keys()]).toEqual(['ACT-1']);
     expect([...forA.inherited].sort()).toEqual(['ACT-2', 'ACT-3']);
   });
@@ -71,7 +91,7 @@ describe('ticketKeysByCommit', () => {
         link('a', '4.61.x-ACT-2-consent', '2026-10-16T00:00:00Z'),
       ],
     );
-    const forA = keys.get('acme/ehr@a')!;
+    const forA = keys.get('9001@a')!;
     expect(forA.credited.size).toBe(0);
     expect([...forA.inherited]).toEqual(['ACT-2']);
   });
@@ -81,7 +101,7 @@ describe('ticketKeysByCommit', () => {
       [commit('a', '2026-10-14T05:00:00Z')],
       [link('a', 'ACT-1-x'), link('a', 'ACT-2-y')],
     );
-    expect([...keys.get('acme/ehr@a')!.credited.keys()].sort()).toEqual([
+    expect([...keys.get('9001@a')!.credited.keys()].sort()).toEqual([
       'ACT-1',
       'ACT-2',
     ]);
@@ -95,17 +115,17 @@ describe('ticketKeysByCommit', () => {
     ];
     const links = [link('c', 'fix-cihl-1189')];
     const strict = ticketKeysByCommit(commits, links);
-    expect(strict.get('acme/ehr@a')!.credited.size).toBe(0);
-    expect(strict.get('acme/ehr@b')!.credited.size).toBe(0);
+    expect(strict.get('9001@a')!.credited.size).toBe(0);
+    expect(strict.get('9001@b')!.credited.size).toBe(0);
     const loose = ticketKeysByCommit(commits, links, { loose: true });
-    expect([...loose.get('acme/ehr@a')!.credited.keys()]).toEqual([
+    expect([...loose.get('9001@a')!.credited.keys()]).toEqual([
       'ACT-92982',
     ]);
-    expect([...loose.get('acme/ehr@b')!.credited.keys()]).toEqual([
+    expect([...loose.get('9001@b')!.credited.keys()]).toEqual([
       'ACT-97104',
     ]);
     // A version is not a key; the branch's key still is.
-    expect([...loose.get('acme/ehr@c')!.credited.keys()]).toEqual([
+    expect([...loose.get('9001@c')!.credited.keys()]).toEqual([
       'CIHL-1189',
     ]);
   });
@@ -115,8 +135,8 @@ describe('ticketKeysByCommit', () => {
       [commit('a', '2026-10-14T05:00:00Z')],
       [link('zzz', 'feature/ACT-9')],
     );
-    expect(keys.get('acme/ehr@zzz')).toBeUndefined();
-    expect(keys.get('acme/ehr@a')?.credited.size ?? 0).toBe(0);
+    expect(keys.get('9001@zzz')).toBeUndefined();
+    expect(keys.get('9001@a')?.credited.size ?? 0).toBe(0);
   });
 });
 

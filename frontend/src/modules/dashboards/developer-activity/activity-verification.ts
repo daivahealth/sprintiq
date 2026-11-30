@@ -207,6 +207,7 @@ const REASON_LABELS: Record<string, string> = {
   truncated: 'too many results',
   no_token: 'no token stored',
   unsearchable_login: 'no searchable identity',
+  no_repo_id: 'repository id not resolved',
 };
 
 export function reasonLabel(reason: string): string {

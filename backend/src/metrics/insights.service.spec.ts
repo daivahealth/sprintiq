@@ -911,6 +911,42 @@ describe('InsightsService review metrics', () => {
     expect(v.review.selfMergedPct).toBe(50);
   });
 
+  it('keeps two repos that share a name and PR number apart (ADR-0015)', async () => {
+    // athmahealth/cssd #1 exists in the deleted repo and in its recreation.
+    code.listDashboardPullRequests.mockResolvedValue([
+      pr({ repoFullName: 'athmahealth/cssd', repoId: '1359746320' }),
+      pr({ repoFullName: 'athmahealth/cssd', repoId: '1446771523' }),
+    ] as never);
+    code.listReviewsForPullRequests.mockResolvedValue([
+      review({ repoFullName: 'athmahealth/cssd', repoId: '1359746320' }),
+    ] as never);
+
+    const v = await run();
+
+    expect(code.listReviewsForPullRequests).toHaveBeenCalledWith('tenant-a', [
+      { repoId: '1359746320', externalNumber: '1' },
+      { repoId: '1446771523', externalNumber: '1' },
+    ]);
+    // The old repo's review is not the new repo's: one of two reviewed.
+    expect(v.review.mergedTotal).toBe(2);
+    expect(v.review.mergedWithReviewPct).toBe(50);
+  });
+
+  it('counts a PR as linked to a story only through its own repo id', async () => {
+    planning.listAllWorkItems.mockResolvedValue([{ id: 'story_1' }] as never);
+    correlation.prRefsByStoryId.mockResolvedValue(
+      new Map([['story_1', ['1446771523#1']]]),
+    );
+    code.listDashboardPullRequests.mockResolvedValue([
+      pr({ repoFullName: 'athmahealth/cssd', repoId: '1359746320' }),
+      pr({ repoFullName: 'athmahealth/cssd', repoId: '1446771523' }),
+    ] as never);
+
+    const v = await run();
+
+    expect(v.traceability.prsWithStoryPct).toBe(50);
+  });
+
   it('excludes self-reviews from reviewer load', async () => {
     code.listDashboardPullRequests.mockResolvedValue([
       pr({

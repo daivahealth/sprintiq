@@ -1,3 +1,4 @@
+import { commitRef } from '../common/github-repo-ref';
 import {
   extractJiraKeyCandidates,
   extractJiraKeys,
@@ -76,13 +77,14 @@ export interface CommitTicketKeys {
 /** A branch a commit was seen on, and when the audit route first saw it there. */
 export interface CommitBranchLink {
   repoFullName: string;
+  repoId: string;
   branch: string;
   sha: string;
   firstSeenAt: Date;
 }
 
-const commitId = (repoFullName: string, sha: string) =>
-  `${repoFullName}@${sha}`;
+/** A commit's key: `{repoId}@{sha}` (ADR-0015), never its repo name. */
+const commitId = (repoId: string, sha: string) => commitRef(repoId, sha);
 
 /**
  * The Jira keys each commit names, and where it names them.
@@ -108,7 +110,12 @@ const commitId = (repoFullName: string, sha: string) =>
  * that resolves every key to a known story may ask for.
  */
 export function ticketKeysByCommit(
-  commits: { repoFullName: string; sha: string; message: string }[],
+  commits: {
+    repoFullName: string;
+    repoId: string;
+    sha: string;
+    message: string;
+  }[],
   links: CommitBranchLink[],
   { loose = false }: { loose?: boolean } = {},
 ): Map<string, CommitTicketKeys> {
@@ -122,14 +129,14 @@ export function ticketKeysByCommit(
     for (const key of keysOf(c.message)) {
       credited.set(key, new Set<TicketLinkSource>(['message']));
     }
-    out.set(commitId(c.repoFullName, c.sha), {
+    out.set(commitId(c.repoId, c.sha), {
       credited,
       inherited: new Set(),
     });
   }
   const linksById = new Map<string, CommitBranchLink[]>();
   for (const l of links) {
-    const id = commitId(l.repoFullName, l.sha);
+    const id = commitId(l.repoId, l.sha);
     if (!out.has(id)) continue;
     const seen = linksById.get(id) ?? [];
     seen.push(l);
@@ -181,6 +188,7 @@ export function ticketKeysByCommit(
 export function developerTickets(
   commits: {
     repoFullName: string;
+    repoId: string;
     sha: string;
     message: string;
     additions: number;
@@ -214,7 +222,7 @@ export function developerTickets(
   let commitsWithTicketsNotCredited = 0;
   for (const c of commits) {
     const at = c.committedAt ?? c.authoredAt;
-    const keys = keysByCommit.get(commitId(c.repoFullName, c.sha));
+    const keys = keysByCommit.get(commitId(c.repoId, c.sha));
     const known = [...(keys?.credited ?? [])].filter(([key]) =>
       storyByKey.has(key),
     );

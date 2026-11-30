@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Commit, PrReview, PullRequest, Sprint, Story } from '@prisma/client';
+import { commitRef, prRef } from '../common/github-repo-ref';
 import { TenantContextService } from '../common/tenancy/tenant-context.service';
 import { EFFORTS_RULE_TEXT } from '../common/efforts-rule';
 import { istDateKey, istDayEnd, istDayStart } from '../common/time';
@@ -1299,11 +1300,9 @@ export class SprintHealthDetailService {
       subtaskCount.set(sub.parentKey, c);
     }
 
+    // Correlation refs are `{repoId}#{n}` (ADR-0015): ids are case-free.
     const prByRef = new Map(
-      allPrs.map((pr) => [
-        `${pr.repoFullName}#${pr.externalNumber}`.toLowerCase(),
-        pr,
-      ]),
+      allPrs.map((pr) => [prRef(pr.repoId, pr.externalNumber), pr]),
     );
     const prRefsOf = new Map<string, Set<string>>();
     for (const item of all) {
@@ -1311,7 +1310,7 @@ export class SprintHealthDetailService {
       if (!owner) continue;
       const refs = prRefsOf.get(owner) ?? new Set<string>();
       for (const ref of refsByStory.get(item.id) ?? []) {
-        refs.add(ref.toLowerCase());
+        refs.add(ref);
       }
       prRefsOf.set(owner, refs);
     }
@@ -1363,7 +1362,7 @@ export class SprintHealthDetailService {
         code: {
           state,
           prs: prs.map((pr) => ({
-            ref: `${pr.repoFullName}#${pr.externalNumber}`,
+            ref: `${pr.repoFullName}#${pr.externalNumber}`, // display label, not a key
             state: pr.state,
             mergedAt: pr.mergedAt ? pr.mergedAt.toISOString() : null,
           })),
@@ -1569,7 +1568,7 @@ export class SprintHealthDetailService {
     const keysBySha = new Map<string, Map<string, Set<string>>>();
     for (const c of page.commits) {
       const merged = keysBySha.get(c.sha) ?? new Map<string, Set<string>>();
-      for (const [key, sources] of keysById.get(`${c.repoFullName}@${c.sha}`)
+      for (const [key, sources] of keysById.get(commitRef(c.repoId, c.sha))
         ?.credited ?? []) {
         const into = merged.get(key) ?? new Set<string>();
         for (const s of sources) into.add(s);
@@ -1654,7 +1653,7 @@ export class SprintHealthDetailService {
               tenantId,
               submittedAt: { gte: win.from, lte: win.to },
               OR: allPrs.map((pr) => ({
-                repoFullName: pr.repoFullName,
+                repoId: pr.repoId,
                 externalNumber: pr.externalNumber,
               })),
             },

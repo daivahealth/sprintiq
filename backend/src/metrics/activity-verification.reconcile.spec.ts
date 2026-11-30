@@ -19,9 +19,12 @@ const range = {
 };
 const identity = { logins: ['dev'], emails: ['dev@example.com'] };
 
+const REPO_ID = '5001';
+
 function dbCommit(sha: string, over: Partial<DbCommit> = {}): DbCommit {
   return {
     repoFullName: REPO,
+    repoId: REPO_ID,
     sha,
     message: `msg ${sha}`,
     authorLogin: 'dev',
@@ -59,6 +62,7 @@ function ghCommit(
 function dbPr(n: string, over: Partial<DbPullRequest> = {}): DbPullRequest {
   return {
     repoFullName: REPO,
+    repoId: REPO_ID,
     externalNumber: n,
     title: `PR ${n}`,
     branch: 'feature',
@@ -76,6 +80,7 @@ function dbReview(id: string, over: Partial<DbReview> = {}): DbReview {
   return {
     externalId: id,
     repoFullName: REPO,
+    repoId: REPO_ID,
     externalNumber: '9',
     reviewerLogin: 'dev',
     isBot: false,
@@ -447,6 +452,75 @@ describe('reconcileActivity — commits', () => {
     });
     expect(byMetric.additions).toMatchObject({ db: 10, github: 13, delta: 3 });
     expect(byMetric.reviewsGiven.complete).toBe(false);
+  });
+});
+
+describe('reconcileActivity — current repo generation only (ADR-0015)', () => {
+  // GitHub only knows the repo that holds the name today; a deleted repo's
+  // rows under the same name are not on GitHub to be compared against.
+  const current = (ids: Record<string, string | null>) => ({
+    coverage: { ...snapshot().coverage, currentRepoIds: ids },
+  });
+
+  it('does not report an old-generation DB PR as missing from GitHub', () => {
+    const r = reconcileActivity(
+      input({
+        db: {
+          pullRequests: [
+            dbPr('7', { repoId: '1359746320' }),
+            dbPr('8', { repoId: '1446771523' }),
+          ],
+        },
+        dbByKey: {
+          pullRequests: [dbPr('8', { repoId: '1359746320', title: 'old' })],
+        },
+        github: {
+          ...current({ [REPO]: '1446771523' }),
+          pullRequests: [
+            {
+              repoFullName: REPO,
+              number: '8',
+              title: 'PR 8',
+              state: 'merged',
+              authorLogin: 'dev',
+              additions: 5,
+              deletions: 1,
+              openedAt: '2026-10-02T00:00:00.000Z',
+              mergedAt: '2026-10-03T00:00:00.000Z',
+              headRef: 'feature',
+            },
+          ],
+        },
+      }),
+    );
+    expect(r.items.filter((i) => i.kind === 'pull_request')).toEqual([]);
+    expect(r.counts.pullRequests.matched).toBe(1);
+    expect(r.counts.pullRequests.onlyInDb).toBe(0);
+    expect(r.summary.find((s) => s.metric === 'prsOpened')?.db).toBe(1);
+  });
+
+  it('skips and reports a repo whose connection has no repo id — never compared', () => {
+    const r = reconcileActivity(
+      input({
+        db: {
+          commits: [dbCommit('aaa')],
+          pullRequests: [dbPr('7')],
+          reviews: [dbReview('r1')],
+        },
+        github: { ...current({ [REPO]: null }), commits: [ghCommit('bbb')] },
+      }),
+    );
+    expect(r.items).toEqual([]);
+    expect(r.status).toBe('incomplete');
+    expect(
+      r.unverified
+        .filter((u) => u.reason === 'no_repo_id')
+        .map((u) => [u.kind, u.repoFullName]),
+    ).toEqual([
+      ['commits', REPO],
+      ['pull_requests', REPO],
+      ['reviews', REPO],
+    ]);
   });
 });
 

@@ -1,4 +1,9 @@
-import { legacyRepoId } from '../../../common/github-repo-ref';
+import {
+  isLegacyRepoId,
+  legacyRepoId,
+  parsePrRef,
+  prRef,
+} from '../../../common/github-repo-ref';
 
 /**
  * Which GitHub repository (by id) a repo NAME pointed at, over time (ADR-0015).
@@ -106,6 +111,25 @@ export function rekeyFor(
   const t =
     timelines.get(repoFullName) ?? buildTimeline(repoFullName, null, []);
   return `github:${generationAt(t, collectedAt)}:${kind}:${rest}`;
+}
+
+/**
+ * The id-based correlation ref (`{repoId}#{n}`) for a stored name-based one
+ * (`{owner/repo}#{n}`), from the generation the name pointed at `at` (the
+ * link's source raw event's `collectedAt`, else the row's own timestamp).
+ * Both names of a renamed repo resolve to its one id. `null` = already an id
+ * ref, a `legacy:{name}` ref, or not a PR ref at all (leave it alone). A name
+ * with no timeline becomes `legacy:{name}#{n}` — reported, never guessed.
+ */
+export function rerefFor(
+  ref: string,
+  at: Date,
+  timelines: Map<string, RepoTimeline>,
+): string | null {
+  const p = parsePrRef(ref);
+  if (!p || !p.repoId.includes('/') || isLegacyRepoId(p.repoId)) return null;
+  const t = timelines.get(p.repoId) ?? buildTimeline(p.repoId, null, []);
+  return prRef(generationAt(t, at), p.externalNumber);
 }
 
 /**

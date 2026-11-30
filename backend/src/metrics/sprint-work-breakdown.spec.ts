@@ -42,6 +42,7 @@ function commit(sha: string, message: string, committedAt = '2026-11-03') {
   return {
     sha,
     repoFullName: 'org/app',
+    repoId: '8001',
     message,
     authorLogin: 'asha',
     authorEmail: null,
@@ -56,6 +57,7 @@ function commit(sha: string, message: string, committedAt = '2026-11-03') {
 function pr(number: string, state: string) {
   return {
     repoFullName: 'org/app',
+    repoId: '8001',
     externalNumber: number,
     state,
     openedAt: new Date('2026-11-02T00:00:00.000Z'),
@@ -123,8 +125,8 @@ describe('SprintHealthDetailService.workBreakdown', () => {
     correlation = {
       prRefsByStoryId: jest.fn().mockResolvedValue(
         new Map([
-          ['id-NHC-10', ['org/app#1']],
-          ['id-NHC-11', ['org/app#2']],
+          ['id-NHC-10', ['8001#1']],
+          ['id-NHC-11', ['8001#2']],
         ]),
       ),
     } as unknown as jest.Mocked<CorrelationService>;
@@ -253,8 +255,8 @@ describe('SprintHealthDetailService.workBreakdown', () => {
       ] as never);
       correlation.prRefsByStoryId.mockResolvedValue(
         new Map([
-          ['id-NHC-30', ['org/app#1']],
-          ['id-NHC-32', ['org/app#3']],
+          ['id-NHC-30', ['8001#1']],
+          ['id-NHC-32', ['8001#3']],
         ]),
       );
       planning.findByKeys.mockImplementation((async (

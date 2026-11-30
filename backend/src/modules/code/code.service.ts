@@ -14,6 +14,7 @@ import {
 } from '../../common/events/event-types';
 import { DomainEvent } from '../../common/events/domain-event';
 import { EventBus } from '../../common/events/event-bus';
+import { parsePrRef } from '../../common/github-repo-ref';
 import { newId } from '../../common/id';
 import { PrismaService } from '../../database/prisma.service';
 
@@ -382,68 +383,41 @@ export class CodeService implements OnModuleInit {
   }
 
   /**
-   * Reviews on the given PRs ("<repoFullName>#<number>" refs), for the Review
-   * Quality metrics. Windowed by the PRs passed in rather than by review date,
+   * Reviews on the given PRs (by repo id, ADR-0015), for the Review Quality
+   * metrics. Windowed by the PRs passed in rather than by review date,
    * so a review submitted just outside the window still counts toward the PR
    * it belongs to — otherwise a PR could show as unreviewed purely because its
    * review landed a day before the range started.
    */
   async listReviewsForPullRequests(
     tenantId: string,
-    prs: { repoFullName: string; externalNumber: string }[],
+    prs: { repoId: string; externalNumber: string }[],
   ): Promise<PrReview[]> {
     if (prs.length === 0) {
       return [];
     }
-    const byRepo = new Map<string, string[]>();
-    for (const pr of prs) {
-      byRepo.set(pr.repoFullName, [
-        ...(byRepo.get(pr.repoFullName) ?? []),
-        pr.externalNumber,
-      ]);
-    }
     return this.prisma.prReview.findMany({
-      where: {
-        tenantId,
-        OR: [...byRepo.entries()].map(([repoFullName, numbers]) => ({
-          repoFullName,
-          externalNumber: { in: numbers },
-        })),
-      },
+      where: { tenantId, OR: numbersByRepoId(prs) },
     });
   }
 
-  /** Pull requests addressed by correlation refs: "<repoFullName>#<number>". */
+  /** Pull requests addressed by correlation refs: "<repoId>#<number>" (ADR-0015). */
   listPullRequestsByRefs(
     tenantId: string,
     refs: string[],
     from?: Date,
     to?: Date,
   ): Promise<PullRequest[]> {
-    if (refs.length === 0) {
-      return Promise.resolve([]);
-    }
-    const byRepo = new Map<string, string[]>();
-    for (const ref of refs) {
-      const parsed = parsePullRequestRef(ref);
-      if (!parsed) {
-        continue;
-      }
-      byRepo.set(parsed.repoFullName, [
-        ...(byRepo.get(parsed.repoFullName) ?? []),
-        parsed.externalNumber,
-      ]);
-    }
-    if (byRepo.size === 0) {
+    const parsed = refs
+      .map(parsePrRef)
+      .filter((r): r is NonNullable<typeof r> => r !== null);
+    if (parsed.length === 0) {
       return Promise.resolve([]);
     }
     return this.prisma.pullRequest.findMany({
       where: {
         tenantId,
-        OR: [...byRepo.entries()].map(([repoFullName, numbers]) => ({
-          repoFullName,
-          externalNumber: { in: numbers },
-        })),
+        OR: numbersByRepoId(parsed),
         mergedAt: {
           not: null,
           ...(from ? { gte: from } : {}),
@@ -528,25 +502,55 @@ export class CodeService implements OnModuleInit {
   /** See `findCommitsByShas`. */
   async findPullRequestsByNumbers(
     tenantId: string,
-    refs: { repoFullName: string; externalNumber: string }[],
+    refs: { repoId: string; externalNumber: string }[],
   ): Promise<PullRequest[]> {
-    const byRepo = new Map<string, string[]>();
-    for (const r of refs) {
-      byRepo.set(r.repoFullName, [
-        ...(byRepo.get(r.repoFullName) ?? []),
-        r.externalNumber,
-      ]);
-    }
-    if (byRepo.size === 0) return [];
+    if (refs.length === 0) return [];
     return this.prisma.pullRequest.findMany({
-      where: {
-        tenantId,
-        OR: [...byRepo.entries()].map(([repoFullName, numbers]) => ({
-          repoFullName,
-          externalNumber: { in: numbers },
-        })),
-      },
+      where: { tenantId, OR: numbersByRepoId(refs) },
     });
+  }
+
+  /**
+   * Every repo id (all generations) ever labelled with these names, per name
+   * (ADR-0015): a filter by repo NAME keeps a deleted repo's PRs and those of
+   * its same-name recreation. Tenant-scoped.
+   */
+  async repoIdsByName(
+    tenantId: string,
+    names: string[],
+  ): Promise<Map<string, string[]>> {
+    const out = new Map<string, string[]>();
+    if (names.length === 0) return out;
+    const rows = await this.prisma.pullRequest.findMany({
+      where: { tenantId, repoFullName: { in: names } },
+      distinct: ['repoFullName', 'repoId'],
+      select: { repoFullName: true, repoId: true },
+    });
+    for (const r of rows) {
+      out.set(r.repoFullName, [...(out.get(r.repoFullName) ?? []), r.repoId]);
+    }
+    return out;
+  }
+
+  /**
+   * Every name each repo id has been labelled with (a renamed repo has more
+   * than one), for answering in names where refs carry ids. Tenant-scoped.
+   */
+  async repoNamesByIds(
+    tenantId: string,
+    repoIds: string[],
+  ): Promise<Map<string, string[]>> {
+    const out = new Map<string, string[]>();
+    if (repoIds.length === 0) return out;
+    const rows = await this.prisma.pullRequest.findMany({
+      where: { tenantId, repoId: { in: repoIds } },
+      distinct: ['repoId', 'repoFullName'],
+      select: { repoFullName: true, repoId: true },
+    });
+    for (const r of rows) {
+      out.set(r.repoId, [...(out.get(r.repoId) ?? []), r.repoFullName]);
+    }
+    return out;
   }
 
   /** See `findCommitsByShas`. */
@@ -612,29 +616,35 @@ export class CodeService implements OnModuleInit {
    */
   async branchesForCommits(
     tenantId: string,
-    commits: { repoFullName: string; sha: string }[],
+    commits: { repoId: string; sha: string }[],
   ): Promise<
-    { repoFullName: string; branch: string; sha: string; firstSeenAt: Date }[]
+    {
+      repoId: string;
+      repoFullName: string;
+      branch: string;
+      sha: string;
+      firstSeenAt: Date;
+    }[]
   > {
+    // By repo id (ADR-0015): a recreated repo can hold the same SHAs as the
+    // repo it replaced, under the same name.
     const byRepo = new Map<string, string[]>();
     for (const c of commits) {
-      byRepo.set(c.repoFullName, [
-        ...(byRepo.get(c.repoFullName) ?? []),
-        c.sha,
-      ]);
+      byRepo.set(c.repoId, [...(byRepo.get(c.repoId) ?? []), c.sha]);
     }
     if (byRepo.size === 0) return [];
     return this.prisma.commitBranch.findMany({
       where: {
         tenantId,
-        OR: [...byRepo.entries()].map(([repoFullName, shas]) => ({
-          repoFullName,
+        OR: [...byRepo.entries()].map(([repoId, shas]) => ({
+          repoId,
           sha: { in: shas },
         })),
       },
       // `firstSeenAt` tells the branch a commit was pushed to first from the
       // ones it reached later (developer-tickets.ts `ticketKeysByCommit`).
       select: {
+        repoId: true,
         repoFullName: true,
         branch: true,
         sha: true,
@@ -1050,17 +1060,18 @@ function toDate(value?: string): Date | null {
   return value ? new Date(value) : null;
 }
 
-function parsePullRequestRef(
-  ref: string,
-): { repoFullName: string; externalNumber: string } | null {
-  const hash = ref.lastIndexOf('#');
-  if (hash <= 0 || hash === ref.length - 1) {
-    return null;
+/** One `{ repoId, externalNumber: { in } }` arm per repo id (ADR-0015). */
+function numbersByRepoId(
+  prs: { repoId: string; externalNumber: string }[],
+): { repoId: string; externalNumber: { in: string[] } }[] {
+  const byRepo = new Map<string, string[]>();
+  for (const pr of prs) {
+    byRepo.set(pr.repoId, [...(byRepo.get(pr.repoId) ?? []), pr.externalNumber]);
   }
-  return {
-    repoFullName: ref.slice(0, hash),
-    externalNumber: ref.slice(hash + 1),
-  };
+  return [...byRepo.entries()].map(([repoId, numbers]) => ({
+    repoId,
+    externalNumber: { in: numbers },
+  }));
 }
 
 /** Map key for one repo's branch. */

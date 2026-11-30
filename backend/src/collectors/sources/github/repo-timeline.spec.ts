@@ -5,6 +5,7 @@ import {
   generationAt,
   planRekey,
   rekeyFor,
+  rerefFor,
 } from './repo-timeline';
 
 // The real athmahealth/cssd history: destroyed and recreated 19 s later.
@@ -157,6 +158,40 @@ describe('rekeyFor', () => {
     expect(
       rekeyFor('github:1446771523:commit:abc#alias:o/r', new Date(), tl),
     ).toBeNull();
+  });
+});
+
+describe('rerefFor', () => {
+  // A renamed repo: GitHub resolves the old name to the same id, so both
+  // names' timelines carry 1271020243 and their refs collapse onto one.
+  const tl = new Map([
+    ['athmahealth/cssd', cssd],
+    ['athmahealth/prr', buildTimeline('athmahealth/prr', '1271020243', [])],
+    ['athmahealth/pas', buildTimeline('athmahealth/pas', '1271020243', [])],
+  ]);
+
+  it('re-keys a name PR ref to an id PR ref', () => {
+    expect(
+      rerefFor('athmahealth/cssd#3', new Date('2026-11-04T00:00:00Z'), tl),
+    ).toBe('1359746320#3');
+    expect(
+      rerefFor('athmahealth/cssd#3', new Date('2026-11-06T00:00:00Z'), tl),
+    ).toBe('1446771523#3');
+    expect(rerefFor('1446771523#1', new Date(), tl)).toBeNull();
+  });
+
+  it('maps both names of a renamed repo onto its one id', () => {
+    expect(rerefFor('athmahealth/prr#5', new Date(), tl)).toBe('1271020243#5');
+    expect(rerefFor('athmahealth/pas#5', new Date(), tl)).toBe('1271020243#5');
+  });
+
+  it('a name with no timeline becomes legacy; legacy and malformed refs are left alone', () => {
+    expect(rerefFor('o/unknown#2', new Date(), new Map())).toBe(
+      'legacy:o/unknown#2',
+    );
+    expect(rerefFor('legacy:o/unknown#2', new Date(), tl)).toBeNull();
+    expect(rerefFor('athmahealth/cssd', new Date(), tl)).toBeNull();
+    expect(rerefFor('athmahealth/cssd#', new Date(), tl)).toBeNull();
   });
 });
 

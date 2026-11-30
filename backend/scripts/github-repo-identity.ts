@@ -15,6 +15,7 @@ import { RepoPath } from '../src/collectors/sources/github/repo-identity-decisio
 import { CurrentLookup } from './github-repo-identity/github-api';
 import { runMergeAliases } from './github-repo-identity/merge-aliases';
 import { runRekey } from './github-repo-identity/rekey';
+import { runRekeyRefs } from './github-repo-identity/rekey-refs';
 import {
   loadConnections,
   loadNameEvidence,
@@ -57,6 +58,11 @@ import {
  * `--rekey` is a third mode (scripts/github-repo-identity/rekey.ts): it re-keys the
  * stored name-based raw-event idempotency keys onto `github:{repoId}:…`.
  *
+ * `--rekey-refs` is a fourth mode (scripts/github-repo-identity/rekey-refs.ts): it
+ * rewrites stored correlation refs (`correlation_link."fromId"`,
+ * `correlation_orphan."nodeRef"`) from `{owner/repo}#{n}` to `{repoId}#{n}` and
+ * collapses the duplicate edges / orphans that leaves. Run it after `--rekey`.
+ *
  * Report-first: the default run writes nothing to the database. `--apply`
  * fills only rows whose `repoId` IS NULL, one transaction per repo name, and
  * records one `audit_log` row for the run. Raw-event payloads are never edited.
@@ -91,6 +97,7 @@ interface Args {
   allowPartial: boolean;
   mergeAliases: boolean;
   rekey: boolean;
+  rekeyRefs: boolean;
   out: string;
 }
 
@@ -100,6 +107,7 @@ function parseArgs(argv: string[]): Args {
   let allowPartial = false;
   let mergeAliases = false;
   let rekey = false;
+  let rekeyRefs = false;
   let out = './github-repo-identity-report.json';
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -107,6 +115,7 @@ function parseArgs(argv: string[]): Args {
     else if (a === '--allow-partial') allowPartial = true;
     else if (a === '--merge-aliases') mergeAliases = true;
     else if (a === '--rekey') rekey = true;
+    else if (a === '--rekey-refs') rekeyRefs = true;
     else if (a === '--tenant') tenantId = argv[++i] ?? '';
     else if (a.startsWith('--tenant=')) tenantId = a.slice('--tenant='.length);
     else if (a === '--out') out = argv[++i] ?? out;
@@ -116,9 +125,11 @@ function parseArgs(argv: string[]): Args {
   if (!tenantId) throw new Error('--tenant <tenantId> is required');
   if (allowPartial && !apply)
     throw new Error('--allow-partial only applies with --apply');
-  if (mergeAliases && rekey)
-    throw new Error('--merge-aliases and --rekey are separate modes');
-  return { tenantId, apply, allowPartial, mergeAliases, rekey, out };
+  if ([mergeAliases, rekey, rekeyRefs].filter(Boolean).length > 1)
+    throw new Error(
+      '--merge-aliases, --rekey and --rekey-refs are separate modes',
+    );
+  return { tenantId, apply, allowPartial, mergeAliases, rekey, rekeyRefs, out };
 }
 
 // ---------------------------------------------------------------------------
@@ -210,6 +221,18 @@ async function main(): Promise<void> {
 
     if (args.mergeAliases) {
       await runMergeAliases({
+        prisma,
+        secrets,
+        tenantId,
+        apply: args.apply,
+        allowPartial: args.allowPartial,
+        out: args.out,
+      });
+      return;
+    }
+
+    if (args.rekeyRefs) {
+      await runRekeyRefs({
         prisma,
         secrets,
         tenantId,

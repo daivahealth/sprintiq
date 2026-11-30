@@ -4,9 +4,10 @@ import { CodePullRequestPayload } from '../common/events/contracts';
 import { CODE_PR_EVENT_TYPES } from '../common/events/event-types';
 import { DomainEvent } from '../common/events/domain-event';
 import { EventBus } from '../common/events/event-bus';
-import { parsePrRef } from '../common/github-repo-ref';
+import { parsePrRef, prRef } from '../common/github-repo-ref';
 import { newId } from '../common/id';
 import { PrismaService } from '../database/prisma.service';
+import { CodeService } from '../modules/code/code.service';
 import { PlanningService } from '../modules/planning/planning.service';
 import { extractJiraKeys } from './jira-key.util';
 
@@ -30,6 +31,7 @@ export class CorrelationService implements OnModuleInit {
     private readonly prisma: PrismaService,
     private readonly eventBus: EventBus,
     private readonly planning: PlanningService,
+    private readonly code: CodeService,
   ) {}
 
   onModuleInit(): void {
@@ -44,7 +46,9 @@ export class CorrelationService implements OnModuleInit {
    * Repos linked to the given projects via the delivery graph — the scope
    * system's cross-filter (DASHBOARDS.md §3.2). A repo qualifies when at least
    * one of its PRs has a `pr_implements_story` edge into a story of one of the
-   * projects. Edge fromId is "<repoFullName>#<prNumber>" (see correlatePullRequest).
+   * projects. Edge fromId is "<repoId>#<prNumber>" (ADR-0015, see
+   * correlatePullRequest); the answer is in repo NAMES, from the code context —
+   * every name each linked repo id has carried.
    */
   async reposLinkedToProjects(
     tenantId: string,
@@ -66,12 +70,17 @@ export class CorrelationService implements OnModuleInit {
       },
       select: { fromId: true },
     });
+    const repoIds = [
+      ...new Set(
+        links
+          .map((link) => parsePrRef(link.fromId)?.repoId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    const names = await this.code.repoNamesByIds(tenantId, repoIds);
     const repos = new Set<string>();
-    for (const link of links) {
-      const repo = link.fromId.split('#')[0];
-      if (repo) {
-        repos.add(repo);
-      }
+    for (const id of repoIds) {
+      for (const name of names.get(id) ?? []) repos.add(name);
     }
     return [...repos].sort();
   }
@@ -113,7 +122,7 @@ export class CorrelationService implements OnModuleInit {
     return byProject;
   }
 
-  /** PR refs ("repo#num") linked to each story — the Jira→GitHub direction. */
+  /** PR refs ("{repoId}#{n}") linked to each story — the Jira→GitHub direction. */
   async prRefsByStoryId(
     tenantId: string,
     storyIds: string[],
@@ -170,14 +179,22 @@ export class CorrelationService implements OnModuleInit {
       ),
     );
     const byRepo = new Map(repos.map((repo) => [repo, new Set<string>()]));
-    const repoSet = new Set(repos);
+    // A repo NAME covers every repo id it has labelled (ADR-0015): a deleted
+    // repo and its same-name recreation both count toward the name.
+    const idsByName = await this.code.repoIdsByName(tenantId, repos);
+    const namesById = new Map<string, string[]>();
+    for (const [name, ids] of idsByName) {
+      for (const id of ids) {
+        namesById.set(id, [...(namesById.get(id) ?? []), name]);
+      }
+    }
     for (const link of links) {
       if (!bugIds.has(link.toId)) {
         continue;
       }
-      const repo = link.fromId.split('#')[0];
-      if (repoSet.has(repo)) {
-        byRepo.get(repo)?.add(link.toId);
+      const repoId = parsePrRef(link.fromId)?.repoId;
+      for (const name of (repoId && namesById.get(repoId)) || []) {
+        byRepo.get(name)?.add(link.toId);
       }
     }
     return byRepo;
@@ -187,7 +204,16 @@ export class CorrelationService implements OnModuleInit {
     event: DomainEvent<CodePullRequestPayload>,
   ): Promise<void> {
     const p = event.payload;
-    const prRef = `${p.repoFullName}#${p.externalNumber}`;
+    // The PR's identity is its repo id, never its name (ADR-0015). Every PR
+    // event carries one (the code context rejects events without it); an
+    // id-less event is skipped rather than linked under a name ref.
+    if (!p.repoId) {
+      this.logger.warn(
+        `[tenant ${event.tenantId}] PR ${p.repoFullName}#${p.externalNumber} has no repoId; not correlated`,
+      );
+      return;
+    }
+    const ref = prRef(p.repoId, p.externalNumber);
 
     const matches = extractJiraKeys({
       title: p.title,
@@ -196,7 +222,7 @@ export class CorrelationService implements OnModuleInit {
     });
 
     if (matches.length === 0) {
-      await this.upsertOrphan(event.tenantId, 'pull_request', prRef, 'no_key');
+      await this.upsertOrphan(event.tenantId, 'pull_request', ref, 'no_key');
       return;
     }
 
@@ -206,7 +232,7 @@ export class CorrelationService implements OnModuleInit {
         await this.upsertOrphan(
           event.tenantId,
           'pull_request',
-          prRef,
+          ref,
           'unknown_project',
         );
         continue;
@@ -216,7 +242,7 @@ export class CorrelationService implements OnModuleInit {
       await this.upsertLink(event.tenantId, {
         edgeType: 'pr_implements_story',
         fromType: 'pull_request',
-        fromId: prRef,
+        fromId: ref,
         toType: 'story',
         toId: story.id,
         confidence,
@@ -225,7 +251,7 @@ export class CorrelationService implements OnModuleInit {
         sourceEventId: event.sourceEventIds?.[0],
       });
       this.logger.debug(
-        `linked ${prRef} → ${match.key} (confidence=${confidence})`,
+        `linked ${ref} → ${match.key} (confidence=${confidence})`,
       );
     }
   }
@@ -321,7 +347,8 @@ export class CorrelationService implements OnModuleInit {
         await this.upsertLink(tenantId, {
           edgeType: 'pr_implements_story',
           fromType: 'pull_request',
-          fromId: orphan.nodeRef,
+          // The PR's own id ref, also for a legacy name-ref orphan (ADR-0015).
+          fromId: prRef(pr.repoId, pr.externalNumber),
           toType: 'story',
           toId: story.id,
           confidence,
