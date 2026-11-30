@@ -6,6 +6,8 @@ import {
   planRekey,
   rekeyFor,
   rerefFor,
+  planRepair,
+  RepairRawEvent,
 } from './repo-timeline';
 
 // The real athmahealth/cssd history: destroyed and recreated 19 s later.
@@ -298,5 +300,129 @@ describe('planRekey', () => {
         [`${T}#alias:athmahealth/prr`, holder({ id: 'x' })],
       ]).kind,
     ).toBe('unresolved');
+  });
+});
+
+describe('planRepair (ADR-0015 repair of overwritten rows)', () => {
+  const timelines = new Map([['athmahealth/cssd', cssd]]);
+  const OLD = new Date('2026-10-01T00:00:00Z');
+  const NEW = new Date('2026-11-06T00:00:00Z');
+  const raw = (id: string, over: Partial<RepairRawEvent>): RepairRawEvent => ({
+    id,
+    repo: 'athmahealth/cssd',
+    pr: null,
+    sha: null,
+    ref: null,
+    eventType: 'code.pull_request.opened',
+    collectedAt: OLD,
+    occurredAt: OLD,
+    reviewIds: [],
+    ...over,
+  });
+
+  it('replays only the older generation of a collided PR, oldest first, and moves its reviews', () => {
+    const plan = planRepair(
+      [
+        {
+          table: 'code_pull_request',
+          repoFullName: 'athmahealth/cssd',
+          key: '#1',
+          assigned: '1446771523',
+        },
+      ],
+      timelines,
+      [
+        raw('r-merged', {
+          pr: '1',
+          eventType: 'code.pull_request.merged',
+          occurredAt: new Date('2026-10-02T00:00:00Z'),
+          collectedAt: new Date('2026-10-02T00:00:00Z'),
+          reviewIds: ['rv1'],
+        }),
+        raw('r-opened', { pr: '1', reviewIds: ['rv1', 'rv2'] }),
+        raw('r-new', {
+          pr: '1',
+          collectedAt: NEW,
+          occurredAt: NEW,
+          reviewIds: ['rv9'],
+        }),
+        raw('r-other-pr', { pr: '2' }),
+        // A PR-harvested commit carries pr_number too; it is not a PR event.
+        raw('r-commit', {
+          pr: '1',
+          sha: 'abc',
+          eventType: 'code.commit.pushed',
+        }),
+      ],
+    );
+    expect(plan.replays.map((r) => [r.rawEventId, r.repoId])).toEqual([
+      ['r-opened', '1359746320'],
+      ['r-merged', '1359746320'],
+    ]);
+    expect(plan.reviewMoves).toEqual([
+      {
+        repoFullName: 'athmahealth/cssd',
+        repoId: '1359746320',
+        externalIds: ['rv1', 'rv2'],
+      },
+    ]);
+    expect(plan.unmatched).toEqual([]);
+  });
+
+  it('matches commit and branch collisions by sha and branch@sha', () => {
+    const plan = planRepair(
+      [
+        {
+          table: 'code_commit',
+          repoFullName: 'athmahealth/cssd',
+          key: 'abc',
+          assigned: '1446771523',
+        },
+        {
+          table: 'code_commit_branch',
+          repoFullName: 'athmahealth/cssd',
+          key: 'main@abc',
+          assigned: '1446771523',
+        },
+      ],
+      timelines,
+      [
+        raw('c-old', { sha: 'abc', eventType: 'code.commit.pushed' }),
+        raw('c-new', {
+          sha: 'abc',
+          eventType: 'code.commit.pushed',
+          collectedAt: NEW,
+        }),
+        raw('b-old', {
+          sha: 'abc',
+          ref: 'main',
+          eventType: 'code.commit.branch_observed',
+        }),
+        raw('b-dev', {
+          sha: 'abc',
+          ref: 'dev',
+          eventType: 'code.commit.branch_observed',
+        }),
+      ],
+    );
+    expect(plan.replays.map((r) => r.rawEventId).sort()).toEqual([
+      'b-old',
+      'c-old',
+    ]);
+    expect(plan.reviewMoves).toEqual([]);
+  });
+
+  it('reports a collision with no older-generation raw event as unmatched, never guessed', () => {
+    const c = {
+      table: 'code_pull_request',
+      repoFullName: 'athmahealth/cssd',
+      key: '#7',
+      assigned: '1446771523',
+    };
+    const plan = planRepair([c], timelines, [
+      raw('r-new', { pr: '7', collectedAt: NEW }),
+    ]);
+    expect(plan.replays).toEqual([]);
+    expect(plan.unmatched).toEqual([c]);
   });
 });

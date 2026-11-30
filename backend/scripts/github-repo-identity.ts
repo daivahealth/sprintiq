@@ -16,6 +16,7 @@ import { CurrentLookup } from './github-repo-identity/github-api';
 import { runMergeAliases } from './github-repo-identity/merge-aliases';
 import { runRekey } from './github-repo-identity/rekey';
 import { runRekeyRefs } from './github-repo-identity/rekey-refs';
+import { runRepair } from './github-repo-identity/repair';
 import {
   loadConnections,
   loadNameEvidence,
@@ -63,6 +64,11 @@ import {
  * `correlation_orphan."nodeRef"`) from `{owner/repo}#{n}` to `{repoId}#{n}` and
  * collapses the duplicate edges / orphans that leaves. Run it after `--rekey`.
  *
+ * `--repair <report.json>` is a fifth mode (scripts/github-repo-identity/repair.ts):
+ * from the backfill `--apply` report's collisions, it replays the raw events of
+ * each older repo generation with that generation's id, restoring the rows a
+ * recreated repo overwrote. Run it last.
+ *
  * Report-first: the default run writes nothing to the database. `--apply`
  * fills only rows whose `repoId` IS NULL, one transaction per repo name, and
  * records one `audit_log` row for the run. Raw-event payloads are never edited.
@@ -98,6 +104,7 @@ interface Args {
   mergeAliases: boolean;
   rekey: boolean;
   rekeyRefs: boolean;
+  repair: string | null;
   out: string;
 }
 
@@ -108,6 +115,7 @@ function parseArgs(argv: string[]): Args {
   let mergeAliases = false;
   let rekey = false;
   let rekeyRefs = false;
+  let repair: string | null = null;
   let out = './github-repo-identity-report.json';
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -116,6 +124,7 @@ function parseArgs(argv: string[]): Args {
     else if (a === '--merge-aliases') mergeAliases = true;
     else if (a === '--rekey') rekey = true;
     else if (a === '--rekey-refs') rekeyRefs = true;
+    else if (a === '--repair') repair = argv[++i] ?? '';
     else if (a === '--tenant') tenantId = argv[++i] ?? '';
     else if (a.startsWith('--tenant=')) tenantId = a.slice('--tenant='.length);
     else if (a === '--out') out = argv[++i] ?? out;
@@ -125,11 +134,25 @@ function parseArgs(argv: string[]): Args {
   if (!tenantId) throw new Error('--tenant <tenantId> is required');
   if (allowPartial && !apply)
     throw new Error('--allow-partial only applies with --apply');
-  if ([mergeAliases, rekey, rekeyRefs].filter(Boolean).length > 1)
+  if (repair === '') throw new Error('--repair needs the backfill report path');
+  if (
+    [mergeAliases, rekey, rekeyRefs, repair !== null].filter(Boolean).length > 1
+  )
     throw new Error(
-      '--merge-aliases, --rekey and --rekey-refs are separate modes',
+      '--merge-aliases, --rekey, --rekey-refs and --repair are separate modes',
     );
-  return { tenantId, apply, allowPartial, mergeAliases, rekey, rekeyRefs, out };
+  if (repair !== null && allowPartial)
+    throw new Error('--allow-partial does not apply to --repair');
+  return {
+    tenantId,
+    apply,
+    allowPartial,
+    mergeAliases,
+    rekey,
+    rekeyRefs,
+    repair,
+    out,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -227,6 +250,20 @@ async function main(): Promise<void> {
         apply: args.apply,
         allowPartial: args.allowPartial,
         out: args.out,
+      });
+      return;
+    }
+
+    if (args.repair !== null) {
+      await runRepair({
+        prisma,
+        tenantId,
+        apply: args.apply,
+        reportPath: args.repair,
+        out:
+          args.out === './github-repo-identity-report.json'
+            ? './github-repo-identity-repair.json'
+            : args.out,
       });
       return;
     }

@@ -239,3 +239,129 @@ export function generationAt(t: RepoTimeline, at: Date): string {
   if (first.from && when < first.from.getTime()) return first.repoId;
   return t.generations[t.generations.length - 1].repoId;
 }
+
+/** One row the backfill assigned the latest generation although its raw events span several. */
+export interface RepairCollision {
+  table: string;
+  repoFullName: string;
+  /** `#{n}` (PR), `{sha}` (commit) or `{branch}@{sha}` (branch link) — the backfill report's key. */
+  key: string;
+  /** The generation the backfill gave the surviving row. */
+  assigned: string;
+}
+
+/** A stored raw event, reduced to what matching it to a collision needs. */
+export interface RepairRawEvent {
+  id: string;
+  repo: string;
+  pr: string | null;
+  sha: string | null;
+  ref: string | null;
+  eventType: string;
+  collectedAt: Date;
+  occurredAt: Date;
+  /** GitHub review ids carried on a PR event's payload. */
+  reviewIds: string[];
+}
+
+export interface RepairPlan {
+  /** Raw events to re-publish with `{ repoId }`, in `occurredAt` order. */
+  replays: {
+    rawEventId: string;
+    repoId: string;
+    repoFullName: string;
+    table: string;
+    key: string;
+  }[];
+  /** Review rows that belong to an older generation's PR, per generation. */
+  reviewMoves: {
+    repoFullName: string;
+    repoId: string;
+    externalIds: string[];
+  }[];
+  /** Collisions with no older-generation raw event: nothing to restore from. */
+  unmatched: RepairCollision[];
+}
+
+const PR_EVENT = /^code\.pull_request\./;
+
+function rawMatches(c: RepairCollision, e: RepairRawEvent): boolean {
+  if (e.repo !== c.repoFullName) return false;
+  switch (c.table) {
+    case 'code_pull_request':
+      return PR_EVENT.test(e.eventType) && `#${e.pr}` === c.key;
+    case 'code_commit':
+      return e.eventType === 'code.commit.pushed' && e.sha === c.key;
+    case 'code_commit_branch':
+      return (
+        e.eventType === 'code.commit.branch_observed' &&
+        `${e.ref}@${e.sha}` === c.key
+      );
+    default:
+      return false;
+  }
+}
+
+/**
+ * The repair of rows a recreated repo overwrote (ADR-0015). Before repo ids,
+ * `athmahealth/cssd` PR #1 of the destroyed repo and PR #1 of its recreation
+ * were one row: the later repo's events overwrote it. The backfill gave that
+ * row the latest generation and listed it as a collision. Restoring the older
+ * PR means re-publishing ITS raw events — the ones collected while the older
+ * generation held the name — with that generation's id, so the projector
+ * writes a separate row. Pure: the CLI (`--repair`) reads and replays.
+ *
+ * Reviews are written with `skipDuplicates` on GitHub's global review id, so a
+ * replay cannot move one; `reviewMoves` lists the review ids an older
+ * generation's PR events carried, for the CLI to re-point.
+ */
+export function planRepair(
+  collisions: RepairCollision[],
+  timelines: Map<string, RepoTimeline>,
+  raw: RepairRawEvent[],
+): RepairPlan {
+  const replays: (RepairPlan['replays'][number] & { at: number })[] = [];
+  const seen = new Set<string>();
+  const reviews = new Map<string, Set<string>>(); // `${name}|${repoId}` → ids
+  const unmatched: RepairCollision[] = [];
+  for (const c of collisions) {
+    const t = timelines.get(c.repoFullName);
+    if (!t) {
+      unmatched.push(c);
+      continue;
+    }
+    let found = false;
+    for (const e of raw) {
+      if (!rawMatches(c, e)) continue;
+      const repoId = generationAt(t, e.collectedAt);
+      if (repoId === c.assigned) continue;
+      found = true;
+      if (!seen.has(e.id)) {
+        seen.add(e.id);
+        replays.push({
+          rawEventId: e.id,
+          repoId,
+          repoFullName: c.repoFullName,
+          table: c.table,
+          key: c.key,
+          at: e.occurredAt.getTime(),
+        });
+      }
+      if (c.table === 'code_pull_request' && e.reviewIds.length) {
+        const k = `${c.repoFullName}|${repoId}`;
+        const ids = reviews.get(k) ?? new Set<string>();
+        for (const id of e.reviewIds) ids.add(id);
+        reviews.set(k, ids);
+      }
+    }
+    if (!found) unmatched.push(c);
+  }
+  return {
+    replays: replays.sort((a, b) => a.at - b.at).map(({ at: _at, ...r }) => r),
+    reviewMoves: [...reviews].map(([k, ids]) => {
+      const [repoFullName, repoId] = k.split('|');
+      return { repoFullName, repoId, externalIds: [...ids].sort() };
+    }),
+    unmatched,
+  };
+}
