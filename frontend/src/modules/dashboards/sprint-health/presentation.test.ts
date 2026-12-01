@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { checkInBucket, formatDateRange, initials, priorityBand } from './presentation';
+import {
+  checkInBucket,
+  formatDateRange,
+  initials,
+  messageSegments,
+  priorityBand,
+} from './presentation';
 
 describe('initials', () => {
   it('takes the first and last word', () => {
@@ -47,5 +53,29 @@ describe('formatDateRange', () => {
   });
   it('renders a single day once', () => {
     expect(formatDateRange('2026-08-24', '2026-08-24')).toBe('Aug 24, 2026');
+  });
+});
+
+describe('messageSegments', () => {
+  it('marks each linked key in the first line only', () => {
+    expect(messageSegments('[ACT-1] fix ACT-2 paging\n\nACT-1 body', ['ACT-1', 'ACT-2'])).toEqual([
+      { text: '[', ticket: false },
+      { text: 'ACT-1', ticket: true },
+      { text: '] fix ', ticket: false },
+      { text: 'ACT-2', ticket: true },
+      { text: ' paging', ticket: false },
+    ]);
+  });
+  it('matches whole keys, ignoring case', () => {
+    expect(messageSegments('act-1 and ACT-12', ['ACT-1'])).toEqual([
+      { text: 'act-1', ticket: true },
+      { text: ' and ACT-12', ticket: false },
+    ]);
+  });
+  it('returns the line unmarked when the key was found only on the branch', () => {
+    expect(messageSegments('tidy imports', ['ACT-1'])).toEqual([
+      { text: 'tidy imports', ticket: false },
+    ]);
+    expect(messageSegments('', ['ACT-1'])).toEqual([]);
   });
 });

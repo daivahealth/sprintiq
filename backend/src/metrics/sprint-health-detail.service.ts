@@ -17,7 +17,11 @@ import {
 } from '../modules/planning/planning.service';
 import { attributeCommit } from './developer-activity.service';
 import { distinctCommitsBySha } from './commit-dedupe';
-import { candidateTicketKeys, ticketKeysByCommit } from './developer-tickets';
+import {
+  TicketLinkSource,
+  candidateTicketKeys,
+  ticketKeysByCommit,
+} from './developer-tickets';
 import { isMergeCommit, partitionMerges } from './merge-commits';
 import { EffortsView, buildEfforts } from './sprint-efforts';
 
@@ -413,6 +417,89 @@ export interface CheckInsView {
 
 /** Days shown per page when the caller does not specify a range. */
 const CHECK_IN_PAGE_DAYS = 7;
+
+/** One developer's commits per IST day on the Daily commits grid. */
+export interface CommitGridRow {
+  /** Canonical developer id (`attributeCommit`). */
+  developer: string;
+  displayName: string;
+  /** One entry per day in `CommitGridView.days`, same order. */
+  counts: number[];
+  total: number;
+  /** Of `total`, the commits that name one of this sprint's tickets. */
+  linked: number;
+}
+
+/**
+ * Sprint Health §Daily commits — each of the sprint's developers' own daily
+ * commits, counted exactly as Engineering Activity counts them: every
+ * non-merge commit they authored, in any repository, a SHA held by several
+ * repositories once, on the IST day it was committed. One page of days at a
+ * time.
+ *
+ * The sprint decides WHO is shown, never which commits count: its people are
+ * the developers its items are assigned to (through the Jira identity bridge)
+ * and anyone whose commits name one of its tickets — minus bots, deprovisioned
+ * accounts and admin exclusions, and limited to the Tracked Developers list
+ * when one is configured (the Engineering Activity rule).
+ */
+export interface CommitGridView {
+  /** IST date keys, ascending. */
+  days: string[];
+  /**
+   * The sprint's people with at least one commit in `days`, alphabetical by
+   * display name — never by count. A commit tally ordered busiest-first would
+   * read as a ranking of people.
+   */
+  rows: CommitGridRow[];
+  /** Same meaning and unit as `CheckInsView.sprintFrom`/`sprintTo`. */
+  sprintFrom: string | null;
+  sprintTo: string | null;
+  /**
+   * How many people the sprint resolves to. Those without a row made no
+   * commit in `days`; they are counted, never named (ADR-0009 governs naming
+   * people with no activity, and does not cover this board).
+   */
+  sprintDevelopers: number;
+  /**
+   * Distinct assignees of the sprint's items no developer identity is linked
+   * to — their commits cannot be found, so they can never have a row.
+   */
+  unresolvedAssignees: number;
+  /** The tenant's Tracked Developers list narrowed the sprint's people. */
+  trackedOnly: boolean;
+  /** Merge commits by the people shown, not counted (METRICS.md §0). */
+  mergeCommitsExcluded: number;
+  /** The commit read hit its row ceiling, so counts are a floor. */
+  truncated: boolean;
+}
+
+/** One sprint ticket a commit was linked to, and where the key was found. */
+export interface SprintCommitTicket {
+  key: string;
+  via: TicketLinkSource[];
+}
+
+/** One commit, as the grid's expanded cell lists it. */
+export interface SprintCommitDetail {
+  sha: string;
+  repo: string;
+  /** ISO instant — the day it falls on is `istDateKey` of this. */
+  committedAt: string;
+  /** The full message. Untrusted text: render as plain text only. */
+  message: string;
+  /** The sprint tickets it names; empty for a commit outside the sprint's tickets. */
+  tickets: SprintCommitTicket[];
+}
+
+export interface SprintCommitDetailView {
+  developer: string;
+  /** IST date keys the list covers, after clamping to the sprint. */
+  from: string;
+  to: string;
+  /** Newest first. */
+  commits: SprintCommitDetail[];
+}
 
 /**
  * BC-8 read model for the Sprint Health detail (DASHBOARDS.md §Sprint Health).
@@ -986,6 +1073,275 @@ export class SprintHealthDetailService {
       // `days`, not ISO instants.
       sprintFrom: istDateKey(win.from),
       sprintTo: istDateKey(win.to),
+    };
+  }
+
+  /**
+   * Sprint Health §Daily commits: each of the sprint's developers' own
+   * commits per IST day, counted as Engineering Activity counts them (see
+   * `CommitGridView`). Same paging discipline as `checkIns`.
+   */
+  async commitGrid(
+    sprintExternalId: string,
+    projects: string[] = [],
+    from?: Date,
+    to?: Date,
+  ): Promise<CommitGridView | null> {
+    const found = await this.sprintPeopleCommits(
+      sprintExternalId,
+      projects,
+      from,
+      to,
+    );
+    if (!found) {
+      return null;
+    }
+    const { win, days, index, people, commits, linksBySha } = found;
+    const dayIndex = new Map(days.map((key, i) => [key, i]));
+
+    const byDeveloper = new Map<string, { counts: number[]; linked: number }>();
+    let mergeCommitsExcluded = 0;
+    for (const commit of commits) {
+      const person = attributeCommit(commit, index);
+      if (!person || !people.has(person)) {
+        continue;
+      }
+      if (isMergeCommit(commit)) {
+        mergeCommitsExcluded += 1;
+        continue;
+      }
+      const acc = byDeveloper.get(person) ?? {
+        counts: days.map(() => 0),
+        linked: 0,
+      };
+      acc.counts[dayIndex.get(commitDayKey(commit))!] += 1;
+      if (linksBySha.has(commit.sha)) {
+        acc.linked += 1;
+      }
+      byDeveloper.set(person, acc);
+    }
+
+    const rows: CommitGridRow[] = [...byDeveloper.entries()]
+      .map(([developer, acc]) => ({
+        developer,
+        displayName: index.displayNames.get(developer) ?? developer,
+        counts: acc.counts,
+        total: acc.counts.reduce((a, b) => a + b, 0),
+        linked: acc.linked,
+      }))
+      .sort(
+        (a, b) =>
+          a.displayName.localeCompare(b.displayName) ||
+          a.developer.localeCompare(b.developer),
+      );
+
+    return {
+      days,
+      rows,
+      sprintFrom: istDateKey(win.from),
+      sprintTo: istDateKey(win.to),
+      sprintDevelopers: people.size,
+      unresolvedAssignees: found.unresolvedAssignees,
+      trackedOnly: found.trackedOnly,
+      mergeCommitsExcluded,
+      truncated: found.truncated,
+    };
+  }
+
+  /**
+   * The commits behind one figure on the Daily commits grid — one developer
+   * over one day or one page of days — with the message and the sprint
+   * tickets each names, so the reader can see which of them were sprint work.
+   *
+   * Only one of the sprint's people (as `commitGrid` resolves them) gets a
+   * list; anyone else — a withheld, untracked or unrelated id — gets an empty
+   * one, so this route cannot be used to read an arbitrary person's commits.
+   */
+  async commitDetail(
+    sprintExternalId: string,
+    projects: string[],
+    developer: string,
+    from?: Date,
+    to?: Date,
+  ): Promise<SprintCommitDetailView | null> {
+    const found = await this.sprintPeopleCommits(
+      sprintExternalId,
+      projects,
+      from,
+      to,
+    );
+    if (!found) {
+      return null;
+    }
+    const { days, index, people, commits, linksBySha } = found;
+    const mine = people.has(developer)
+      ? commits.filter(
+          (commit) =>
+            !isMergeCommit(commit) &&
+            attributeCommit(commit, index) === developer,
+        )
+      : [];
+
+    return {
+      developer,
+      from: days[0],
+      to: days[days.length - 1],
+      commits: mine
+        .map((commit) => ({
+          sha: commit.sha,
+          repo: commit.repoFullName,
+          committedAt: (commit.committedAt ?? commit.authoredAt).toISOString(),
+          message: commit.message,
+          tickets: linksBySha.get(commit.sha) ?? [],
+        }))
+        .sort(
+          (a, b) =>
+            b.committedAt.localeCompare(a.committedAt) ||
+            a.sha.localeCompare(b.sha),
+        ),
+    };
+  }
+
+  /**
+   * The sprint's people, and every commit (merges included, one per SHA) made
+   * on the requested IST days — clamped into the elapsed window exactly as
+   * `checkIns` clamps, so the grid and its drill-down always cover the same
+   * days.
+   *
+   * The commits are read over whole IST days, not from the sprint's start
+   * instant: a day's count must match the same day on Engineering Activity,
+   * which buckets by the day, not by when the sprint happened to open.
+   */
+  private async sprintPeopleCommits(
+    sprintExternalId: string,
+    projects: string[],
+    from?: Date,
+    to?: Date,
+  ) {
+    const tenantId = this.tenantContext.requireTenantId();
+    const found = await this.sprintWindow(tenantId, sprintExternalId);
+    if (!found) {
+      return null;
+    }
+    const { win } = found;
+    const start = minDate(maxDate(from ?? win.from, win.from), win.to);
+    const end = maxDate(
+      minDate(to ?? addDays(start, CHECK_IN_PAGE_DAYS - 1), win.to),
+      start,
+    );
+    const days = dayKeysBetween(start, end);
+
+    const [items, index, jiraIndex, trackedRows, page] = await Promise.all([
+      this.planning.listItemsForSprint(tenantId, sprintExternalId, projects),
+      this.identities.attributionIndex(tenantId),
+      this.identities.jiraAssigneeIndex(tenantId),
+      this.prisma.trackedDeveloper.findMany({
+        where: { tenantId, active: true },
+        select: { canonicalDeveloperId: true },
+      }),
+      this.code.listCommitsPage(tenantId, {
+        from: istDayStart(days[0]),
+        to: istDayEnd(days[days.length - 1]),
+      }),
+    ]);
+    const [work, branchLinks] = await Promise.all([
+      this.linkedWork(tenantId, win, items, projects),
+      this.code.branchesForCommits(tenantId, page.commits),
+    ]);
+
+    // Links are found on THIS read, not taken from `linkedWork`: that read
+    // runs from the sprint's start instant to its end instant, so a commit
+    // naming a sprint ticket early on the first day (or late on the last)
+    // would be counted here and yet read as naming none. Same rule as
+    // `computeLinkedWork` — message, or the branch first seen on.
+    const sprintKeys = new Set(items.map((item) => item.externalKey));
+    const keysBySha = mergeKeysBySha(
+      page.commits,
+      ticketKeysByCommit(page.commits, branchLinks),
+    );
+    const linksBySha = new Map<string, SprintCommitTicket[]>();
+    for (const [sha, keys] of keysBySha) {
+      const hits = [...keys].filter(([key]) => sprintKeys.has(key));
+      if (hits.length > 0) {
+        linksBySha.set(sha, toSprintTickets(hits));
+      }
+    }
+
+    // Who the sprint is: its assignees, through the persisted Jira bridge (the
+    // same reverse lookup `productivity` uses) — and anyone whose commits name
+    // one of its tickets, assigned or not.
+    const developerByJiraLogin = new Map<string, string>();
+    const developerByJiraName = new Map<string, string>();
+    for (const [developer, refs] of jiraIndex.byDeveloper) {
+      for (const login of refs.logins) {
+        developerByJiraLogin.set(login, developer);
+      }
+      for (const name of refs.names) {
+        developerByJiraName.set(name, developer);
+      }
+    }
+    const candidates = new Set<string>();
+    const unresolved = new Set<string>();
+    for (const item of items) {
+      const ref = item.assigneeLogin ?? item.assigneeName;
+      if (!ref) {
+        continue;
+      }
+      const developer =
+        (item.assigneeLogin
+          ? developerByJiraLogin.get(item.assigneeLogin)
+          : undefined) ??
+        (item.assigneeName
+          ? developerByJiraName.get(item.assigneeName)
+          : undefined);
+      if (developer) {
+        candidates.add(developer);
+      } else {
+        unresolved.add(ref);
+      }
+    }
+    // Linked authors across the whole sprint, and across this range's whole
+    // days — the edge hours `linkedWork` does not read.
+    for (const commit of [
+      ...work.commits,
+      ...page.commits.filter((c) => linksBySha.has(c.sha)),
+    ]) {
+      const person = attributeCommit(commit, index);
+      if (person) {
+        candidates.add(person);
+      }
+    }
+
+    // People only (DASHBOARDS.md §4.4.7), and only tracked people when the
+    // tenant keeps a list — the Engineering Activity rule (decision
+    // 2026-10-27), since these are Engineering Activity's per-person figures.
+    const tracked =
+      trackedRows.length > 0
+        ? new Set(trackedRows.map((r) => r.canonicalDeveloperId))
+        : null;
+    const people = new Set(
+      [...candidates].filter(
+        (person) =>
+          !isBotDeveloper(person) &&
+          !isAnonymizedAccount(person) &&
+          !index.excluded.has(person) &&
+          (tracked === null || tracked.has(person)),
+      ),
+    );
+
+    // One count per SHA, as on Engineering Activity (METRICS.md §0).
+    const inRange = new Set(days);
+    const { commits } = distinctCommitsBySha(page.commits);
+    return {
+      win,
+      days,
+      index,
+      people,
+      unresolvedAssignees: unresolved.size,
+      trackedOnly: tracked !== null,
+      commits: commits.filter((c) => inRange.has(commitDayKey(c))),
+      linksBySha,
+      truncated: page.truncated || work.linkage.truncated,
     };
   }
 
@@ -1566,17 +1922,7 @@ export class SprintHealthDetailService {
     // tickets the commit was never for (developer-tickets.ts).
     const links = await this.code.branchesForCommits(tenantId, page.commits);
     const keysById = ticketKeysByCommit(page.commits, links);
-    const keysBySha = new Map<string, Map<string, Set<string>>>();
-    for (const c of page.commits) {
-      const merged = keysBySha.get(c.sha) ?? new Map<string, Set<string>>();
-      for (const [key, sources] of keysById.get(`${c.repoFullName}@${c.sha}`)
-        ?.credited ?? []) {
-        const into = merged.get(key) ?? new Set<string>();
-        for (const s of sources) into.add(s);
-        merged.set(key, into);
-      }
-      keysBySha.set(c.sha, merged);
-    }
+    const keysBySha = mergeKeysBySha(page.commits, keysById);
 
     // Keys outside the sprint are resolved only to tell "another ticket of
     // this project" apart from "a key Jira does not know" (`UTF-8`, a typo).
@@ -1785,6 +2131,47 @@ function compareKeys(a: string, b: string): number {
   const [pa, na] = a.split('-');
   const [pb, nb] = b.split('-');
   return (pa ?? '').localeCompare(pb ?? '') || Number(na) - Number(nb);
+}
+
+/**
+ * Ticket keys per SHA, read across every copy of a commit before copies
+ * collapse: a copied repo holds the same SHA, and its branches can name the
+ * ticket when the original's do not.
+ */
+function mergeKeysBySha(
+  commits: { sha: string; repoFullName: string }[],
+  keysById: ReturnType<typeof ticketKeysByCommit>,
+): Map<string, Map<string, Set<string>>> {
+  const keysBySha = new Map<string, Map<string, Set<string>>>();
+  for (const c of commits) {
+    const merged = keysBySha.get(c.sha) ?? new Map<string, Set<string>>();
+    for (const [key, sources] of keysById.get(`${c.repoFullName}@${c.sha}`)
+      ?.credited ?? []) {
+      const into = merged.get(key) ?? new Set<string>();
+      for (const s of sources) into.add(s);
+      merged.set(key, into);
+    }
+    keysBySha.set(c.sha, merged);
+  }
+  return keysBySha;
+}
+
+/** Sprint-ticket hits as the board lists them: keys in order, sources sorted. */
+function toSprintTickets(hits: [string, Set<string>][]): SprintCommitTicket[] {
+  return hits
+    .map(([key, sources]) => ({
+      key,
+      via: [...sources].sort() as TicketLinkSource[],
+    }))
+    .sort((a, b) => compareKeys(a.key, b.key));
+}
+
+/** The IST day a commit counts on — the rule Engineering Activity buckets by. */
+function commitDayKey(commit: {
+  committedAt: Date | null;
+  authoredAt: Date;
+}): string {
+  return istDateKey(commit.committedAt ?? commit.authoredAt);
 }
 
 /** IST calendar-day keys covered by [from, to], inclusive of both ends. */

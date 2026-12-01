@@ -515,6 +515,63 @@ export class InsightsController {
   }
 
   /**
+   * Sprint Health §Daily commits: each of the sprint's developers' own
+   * commits per IST day, counted as Engineering Activity counts them. Its own
+   * route for the same reason as check-ins, and the same `from`/`to`
+   * convention: IST date keys, not instants.
+   */
+  @Get('sprint-health/commits')
+  async sprintCommits(
+    @Query('sprint') sprint?: string,
+    @Query('projects') projects?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    const fromKey = parseDateKeyParam(from, 'from');
+    const toKey = parseDateKeyParam(to, 'to');
+    const view = await this.detail.commitGrid(
+      requireParam(sprint, 'sprint'),
+      parseList(projects),
+      fromKey ? istDayStart(fromKey) : undefined,
+      toKey ? istDayEnd(toKey) : undefined,
+    );
+    if (!view) {
+      throw new NotFoundException('Sprint not found.');
+    }
+    return { ...view, computedAt: new Date().toISOString() };
+  }
+
+  /**
+   * The commits behind one figure on the Daily commits grid — one of the
+   * sprint's developers over one day or one page of days — with each
+   * commit's message and the sprint tickets it names. Anyone who is not one
+   * of the sprint's people gets an empty list. Fetched only when the reader
+   * opens a cell, so the grid itself stays small.
+   */
+  @Get('sprint-health/commits/detail')
+  async sprintCommitDetail(
+    @Query('sprint') sprint?: string,
+    @Query('projects') projects?: string,
+    @Query('developer') developer?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    const fromKey = parseDateKeyParam(from, 'from');
+    const toKey = parseDateKeyParam(to, 'to');
+    const view = await this.detail.commitDetail(
+      requireParam(sprint, 'sprint'),
+      parseList(projects),
+      requireParam(developer, 'developer'),
+      fromKey ? istDayStart(fromKey) : undefined,
+      toKey ? istDayEnd(toKey) : undefined,
+    );
+    if (!view) {
+      throw new NotFoundException('Sprint not found.');
+    }
+    return { ...view, computedAt: new Date().toISOString() };
+  }
+
+  /**
    * Sprint Health → Efforts (ADR-0014): Jira hours logged per day by the first
    * ten tracked developers, A–Z.
    *

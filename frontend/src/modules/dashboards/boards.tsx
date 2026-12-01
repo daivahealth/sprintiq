@@ -8,8 +8,8 @@ import { cn, formatHours, timeAgo } from '../../lib/utils';
 import { ScopeBar } from './ScopeBar';
 import { dayWithYearLabel } from './chart-axes';
 import { sprintLabel, useOngoingSprintSelection } from './ongoing-sprint';
-import { CheckInGrid } from './sprint-health/CheckInGrid';
 import { CommitActivityTiles } from './sprint-health/CommitActivityTiles';
+import { DailyCommitsGrid } from './sprint-health/DailyCommitsGrid';
 import { ListPager, ListSearch, usePagedList } from './sprint-health/ListPager';
 import { ProductivityPanel } from './sprint-health/ProductivityPanel';
 import { QualityCheckPanel } from './sprint-health/QualityCheckPanel';
@@ -312,8 +312,11 @@ export function SprintHealthBoard() {
           )}
 
           {/* Owns its own query and its own loading/error state, so a failed
-              or slow check-in fetch can never blank the panels around it. */}
-          <CheckInGrid
+              or slow commit fetch can never blank the panels around it.
+              Replaced the Jira "Daily check-ins" grid (2026-12-01); that
+              component (CheckInGrid) and its API route are kept so ticket
+              movement can come back — DASHBOARDS.md §4.1. */}
+          <DailyCommitsGrid
             sprint={d.sprint.externalId}
             projects={scope.projects}
           />
@@ -334,7 +337,7 @@ export function SprintHealthBoard() {
           )}
 
           {/* Also owns its own query/loading/error state, same reasoning as
-              CheckInGrid above. */}
+              DailyCommitsGrid above. */}
           <ReleaseCandidateList
             sprint={d.sprint.externalId}
             projectKey={

@@ -782,6 +782,114 @@ export function useSprintCheckIns(
   });
 }
 
+/** One developer's row on Sprint Health §Daily commits. */
+export interface CommitGridRow {
+  developer: string;
+  displayName: string;
+  /** One entry per `CommitGridView.days`, same order. */
+  counts: number[];
+  total: number;
+  /** Of `total`, the commits naming one of this sprint's tickets. */
+  linked: number;
+}
+
+/**
+ * Sprint Health §Daily commits: each of the sprint's developers' own commits
+ * per IST day, counted as Engineering Activity counts them (every non-merge
+ * commit, any repository, one per SHA). Rows are the sprint's people with a
+ * commit in `days`, A–Z, never by count.
+ */
+export interface CommitGridView {
+  days: string[];
+  rows: CommitGridRow[];
+  /** Same meaning as `CheckInsView.sprintFrom`/`sprintTo`. */
+  sprintFrom: string | null;
+  sprintTo: string | null;
+  /** The sprint's people; those without a row made no commit in `days` (counted, never named). */
+  sprintDevelopers: number;
+  /** Sprint assignees with no linked developer identity — they can never have a row. */
+  unresolvedAssignees: number;
+  /** The Tracked Developers list narrowed the people shown. */
+  trackedOnly: boolean;
+  /** Merge commits by the people shown, not counted. */
+  mergeCommitsExcluded: number;
+  /** The commit read hit its row ceiling, so counts are a floor. */
+  truncated: boolean;
+}
+
+/** Where a sprint ticket key was found on a commit. */
+export type TicketLinkSource = 'branch' | 'message';
+
+export interface SprintCommitDetail {
+  sha: string;
+  repo: string;
+  committedAt: string;
+  /** Untrusted text from the repository — render as plain text only. */
+  message: string;
+  /** Sprint tickets it names; empty for work outside the sprint's tickets. */
+  tickets: { key: string; via: TicketLinkSource[] }[];
+}
+
+export interface SprintCommitDetailView {
+  developer: string;
+  from: string;
+  to: string;
+  /** Newest first. */
+  commits: SprintCommitDetail[];
+}
+
+/**
+ * The sprint's developers' commits per day, paged by date range like
+ * `useSprintCheckIns`.
+ */
+export function useSprintCommits(
+  sprint: string | null,
+  projects: string[],
+  from: string | null,
+  to: string | null,
+) {
+  return useQuery({
+    queryKey: ['sprint-commits', sprint, projects.join(','), from, to],
+    enabled: Boolean(sprint),
+    queryFn: () =>
+      api.get<CommitGridView & { computedAt: string }>(
+        `/api/dashboards/sprint-health/commits?sprint=${sprint}` +
+          projectsParam(projects) +
+          (from ? `&from=${from}` : '') +
+          (to ? `&to=${to}` : ''),
+      ),
+  });
+}
+
+/**
+ * The commits behind one figure on the Daily commits grid. `null` → disabled:
+ * only fetched once the reader opens a cell.
+ */
+export function useSprintCommitDetail(
+  sprint: string,
+  projects: string[],
+  pick: { developer: string; from: string; to: string } | null,
+) {
+  return useQuery({
+    queryKey: [
+      'sprint-commit-detail',
+      sprint,
+      projects.join(','),
+      pick?.developer,
+      pick?.from,
+      pick?.to,
+    ],
+    enabled: pick !== null,
+    queryFn: () =>
+      api.get<SprintCommitDetailView>(
+        `/api/dashboards/sprint-health/commits/detail?sprint=${sprint}` +
+          projectsParam(projects) +
+          `&developer=${encodeURIComponent(pick!.developer)}` +
+          `&from=${pick!.from}&to=${pick!.to}`,
+      ),
+  });
+}
+
 /** One tracked developer's row on Sprint Health → Efforts (ADR-0014). */
 export interface EffortRow {
   developer: string;

@@ -1927,3 +1927,318 @@ describe('SprintHealthDetailService.releaseCandidates', () => {
     expect(view!.map((r) => r.name)).toEqual(['RC1', 'RC2', 'RC3']);
   });
 });
+
+describe('SprintHealthDetailService.commitGrid / commitDetail', () => {
+  let planning: jest.Mocked<PlanningService>;
+  let code: jest.Mocked<CodeService>;
+  let identities: jest.Mocked<DeveloperIdentityService>;
+  let excluded: Set<string>;
+  let tracked: { canonicalDeveloperId: string }[];
+  let service: SprintHealthDetailService;
+
+  /** A commit on an IST day (06:00 UTC = 11:30 IST, same day). */
+  function commit(
+    sha: string,
+    authorLogin: string | null,
+    day: string,
+    extra: Record<string, unknown> = {},
+  ) {
+    const at = new Date(`2026-08-${day}T06:00:00.000Z`);
+    return {
+      sha,
+      repoFullName: 'org/act-api',
+      message: `ACT-1 change ${sha}`,
+      authorLogin,
+      authorEmail: null,
+      additions: 3,
+      deletions: 1,
+      filesChanged: 1,
+      parentCount: 1,
+      committedAt: at,
+      authoredAt: at,
+      ...extra,
+    };
+  }
+
+  /** Every commit read — the sprint's linked-work read and the grid's own — sees these. */
+  function build(commits: ReturnType<typeof commit>[]) {
+    // Honours the window asked for, as the real read does — the sprint's
+    // linked-work read and the grid's whole-day read cover different spans.
+    code.listCommitsPage.mockImplementation((async (
+      _tenantId: string,
+      filters: { from?: Date; to?: Date },
+    ) => ({
+      commits: commits.filter((c) => {
+        const at = c.committedAt ?? c.authoredAt;
+        return (
+          (!filters.from || at >= filters.from) &&
+          (!filters.to || at <= filters.to)
+        );
+      }),
+      truncated: false,
+    })) as never);
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-08-31T12:00:00.000Z'));
+    excluded = new Set<string>();
+    tracked = [];
+
+    planning = {
+      findSprintByExternalId: jest.fn(
+        async (tenantId: string, externalId: string) =>
+          tenantId === 't1' && externalId === '42' ? defaultSprint() : null,
+      ),
+      listSprints: jest.fn().mockResolvedValue([]),
+      // alice and bob resolve through the Jira bridge; carol does not.
+      listItemsForSprint: jest.fn().mockResolvedValue(defaultItems()),
+      findByKeys: jest.fn().mockResolvedValue([]),
+    } as unknown as jest.Mocked<PlanningService>;
+
+    code = {
+      listCommitsPage: jest.fn(),
+      branchesForCommits: jest.fn().mockResolvedValue([]),
+      listPullRequestsByRefs: jest.fn().mockResolvedValue([]),
+    } as unknown as jest.Mocked<CodeService>;
+
+    identities = {
+      attributionIndex: jest.fn(async () => ({
+        byLogin: new Map<string, string>(),
+        byEmail: new Map<string, string>(),
+        displayNames: new Map([
+          ['zed', 'Zed Z'],
+          ['alice', 'Alice A'],
+          ['bob', 'Bob B'],
+        ]),
+        excluded,
+      })),
+      jiraAssigneeIndex: jest.fn().mockResolvedValue({
+        byDeveloper: new Map([
+          ['alice', { logins: ['alice'], names: [] }],
+          ['bob', { logins: ['bob'], names: [] }],
+        ]),
+      }),
+    } as unknown as jest.Mocked<DeveloperIdentityService>;
+
+    service = new SprintHealthDetailService(
+      {
+        requireTenantId: jest.fn().mockReturnValue('t1'),
+      } as unknown as TenantContextService,
+      {
+        prReview: { findMany: jest.fn().mockResolvedValue([]) },
+        trackedDeveloper: {
+          findMany: jest.fn(async () => tracked),
+        },
+      } as unknown as PrismaService,
+      planning,
+      code,
+      identities,
+      {
+        prRefsByStoryId: jest.fn().mockResolvedValue(new Map()),
+      } as unknown as CorrelationService,
+    );
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('returns null for a sprint that does not exist', async () => {
+    build([]);
+    expect(await service.commitGrid('999')).toBeNull();
+    expect(await service.commitDetail('999', [], 'alice')).toBeNull();
+  });
+
+  it("counts every commit of the sprint's people per IST day, linked or not, rows A–Z not by volume", async () => {
+    build([
+      commit('a1', 'alice', '26'),
+      commit('a2', 'alice', '26', { message: 'no ticket here' }),
+      commit('a3', 'alice', '27', {
+        repoFullName: 'org/other-repo',
+        message: 'chore',
+      }),
+      // zed is assigned nothing, but names a sprint ticket — one of the sprint's people.
+      commit('z1', 'zed', '26', { message: 'ACT-2 fix' }),
+      commit('z2', 'zed', '28', { message: 'unrelated' }),
+      commit('z3', 'zed', '28', { message: 'unrelated too' }),
+      // olga is neither assigned nor linked: her commits are nobody's row here.
+      commit('o1', 'olga', '26', { message: 'elsewhere' }),
+    ]);
+    const view = await service.commitGrid('42');
+    expect(view!.days).toEqual([
+      '2026-08-25',
+      '2026-08-26',
+      '2026-08-27',
+      '2026-08-28',
+      '2026-08-29',
+      '2026-08-30',
+      '2026-08-31',
+    ]);
+    // Zed has more commits but Alice comes first — the grid is not a ranking.
+    expect(view!.rows).toEqual([
+      {
+        developer: 'alice',
+        displayName: 'Alice A',
+        counts: [0, 2, 1, 0, 0, 0, 0],
+        total: 3,
+        linked: 1,
+      },
+      {
+        developer: 'zed',
+        displayName: 'Zed Z',
+        counts: [0, 1, 0, 2, 0, 0, 0],
+        total: 3,
+        linked: 1,
+      },
+    ]);
+    // alice, bob (assigned, no commits — counted, not named) and zed.
+    expect(view!.sprintDevelopers).toBe(3);
+    expect(view!.rows.map((r) => r.developer)).not.toContain('bob');
+    // carol is assigned but no developer identity is linked to her.
+    expect(view!.unresolvedAssignees).toBe(1);
+    expect(view!.trackedOnly).toBe(false);
+    expect(view!.sprintFrom).toBe('2026-08-25');
+    expect(view!.sprintTo).toBe('2026-08-31');
+  });
+
+  it('matches the Engineering Activity per-developer count: merges out, one per SHA', async () => {
+    build([
+      commit('a1', 'alice', '26'),
+      commit('a1', 'alice', '26', { repoFullName: 'org/act-api-copy' }),
+      commit('m1', 'alice', '26', { parentCount: 2 }),
+    ]);
+    const view = await service.commitGrid('42');
+    expect(view!.rows[0].counts[1]).toBe(1);
+    expect(view!.mergeCommitsExcluded).toBe(1);
+  });
+
+  it('keeps bots, withheld people and unknown authors out of the rows', async () => {
+    excluded.add('hidden');
+    build([
+      commit('a1', 'alice', '26'),
+      commit('n1', null, '26'),
+      commit('b1', 'dependabot[bot]', '26'),
+      commit('h1', 'hidden', '26'),
+    ]);
+    const view = await service.commitGrid('42');
+    expect(view!.rows.map((r) => r.developer)).toEqual(['alice']);
+    // alice and bob; the bot and the withheld person are not sprint people.
+    expect(view!.sprintDevelopers).toBe(2);
+  });
+
+  it('shows only tracked developers when the tenant keeps a list', async () => {
+    tracked = [{ canonicalDeveloperId: 'alice' }];
+    build([commit('a1', 'alice', '26'), commit('z1', 'zed', '26')]);
+    const view = await service.commitGrid('42');
+    expect(view!.rows.map((r) => r.developer)).toEqual(['alice']);
+    expect(view!.sprintDevelopers).toBe(1);
+    expect(view!.trackedOnly).toBe(true);
+  });
+
+  it("counts a commit made earlier on the sprint's first IST day than the sprint opened", async () => {
+    // The sprint opened 05:30 IST on the 25th; this commit is 02:00 IST that day.
+    build([
+      commit('a0', 'alice', '25', {
+        committedAt: new Date('2026-08-24T20:30:00.000Z'),
+      }),
+    ]);
+    const view = await service.commitGrid('42');
+    expect(view!.rows[0].counts[0]).toBe(1);
+    expect(code.listCommitsPage).toHaveBeenCalledWith('t1', {
+      from: new Date('2026-08-24T18:30:00.000Z'),
+      to: new Date('2026-08-31T18:29:59.999Z'),
+    });
+  });
+
+  it('links a ticket-naming commit made before the sprint opened on its first day', async () => {
+    // 02:00 IST on the 25th — before the sprint's 05:30 IST start, so outside
+    // the sprint-window read, but on the grid's first day. zed is assigned
+    // nothing: only this commit makes zed one of the sprint's people.
+    build([
+      commit('z0', 'zed', '25', {
+        message: 'ACT-3 early fix',
+        committedAt: new Date('2026-08-24T20:30:00.000Z'),
+      }),
+    ]);
+    const view = await service.commitGrid('42');
+    expect(view!.rows).toEqual([
+      expect.objectContaining({ developer: 'zed', total: 1, linked: 1 }),
+    ]);
+    const detail = await service.commitDetail('42', [], 'zed');
+    expect(detail!.commits[0].tickets).toEqual([
+      { key: 'ACT-3', via: ['message'] },
+    ]);
+  });
+
+  it('clamps a requested range into the elapsed window', async () => {
+    build([commit('a1', 'alice', '31')]);
+    const view = await service.commitGrid(
+      '42',
+      [],
+      new Date('2026-08-30T18:30:00.000Z'),
+      new Date('2026-09-10T18:29:59.999Z'),
+    );
+    expect(view!.days).toEqual(['2026-08-31']);
+    expect(view!.rows[0].counts).toEqual([1]);
+  });
+
+  it('lists the commits behind a cell, newest first, with the sprint tickets each names', async () => {
+    build([
+      commit('a1', 'alice', '26', {
+        message: 'ACT-2 and ACT-1: fix paging\n\nlonger body',
+        committedAt: new Date('2026-08-26T05:00:00.000Z'),
+      }),
+      commit('a2', 'alice', '26', {
+        message: 'refactor, no ticket',
+        committedAt: new Date('2026-08-26T09:00:00.000Z'),
+      }),
+      commit('m1', 'alice', '26', { parentCount: 2 }),
+      commit('a3', 'alice', '27'),
+      commit('z1', 'zed', '26'),
+    ]);
+    const view = await service.commitDetail(
+      '42',
+      [],
+      'alice',
+      new Date('2026-08-25T18:30:00.000Z'),
+      new Date('2026-08-26T18:29:59.999Z'),
+    );
+    expect(view!.from).toBe('2026-08-26');
+    expect(view!.to).toBe('2026-08-26');
+    expect(view!.commits.map((c) => c.sha)).toEqual(['a2', 'a1']);
+    expect(view!.commits[0].tickets).toEqual([]);
+    expect(view!.commits[1]).toEqual({
+      sha: 'a1',
+      repo: 'org/act-api',
+      committedAt: '2026-08-26T05:00:00.000Z',
+      message: 'ACT-2 and ACT-1: fix paging\n\nlonger body',
+      tickets: [
+        { key: 'ACT-1', via: ['message'] },
+        { key: 'ACT-2', via: ['message'] },
+      ],
+    });
+  });
+
+  it("never lists the commits of someone who is not one of the sprint's people", async () => {
+    excluded.add('hidden');
+    build([
+      commit('h1', 'hidden', '26'),
+      commit('o1', 'olga', '26', { message: 'elsewhere' }),
+    ]);
+    expect((await service.commitDetail('42', [], 'hidden'))!.commits).toEqual(
+      [],
+    );
+    expect((await service.commitDetail('42', [], 'olga'))!.commits).toEqual([]);
+  });
+
+  it('reads only the current tenant', async () => {
+    build([commit('a1', 'alice', '26')]);
+    await service.commitGrid('42');
+    for (const call of code.listCommitsPage.mock.calls) {
+      expect(call[0]).toBe('t1');
+    }
+    expect(planning.listItemsForSprint).toHaveBeenCalledWith('t1', '42', []);
+    expect(identities.jiraAssigneeIndex).toHaveBeenCalledWith('t1');
+  });
+});

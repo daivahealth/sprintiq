@@ -102,3 +102,37 @@ export const MOCKUP_HEAD =
  */
 export const MOCKUP_PILL = 'rounded-full px-2.5 text-[10.5px] tracking-[0.02em]';
 export const MOCKUP_PILL_PLAIN = 'rounded-full px-2 text-[10.5px] normal-case tracking-normal';
+
+/** One run of a commit message: plain text, or a sprint ticket key to mark. */
+export interface MessageSegment {
+  text: string;
+  ticket: boolean;
+}
+
+/**
+ * Splits a commit message's FIRST line into runs, marking each sprint ticket
+ * key the commit was linked by — so the reader sees the key that put it in
+ * the sprint. Matches whole keys only (ACT-1 never marks inside ACT-12) and
+ * ignores case, as the backend's key extraction does. Returns text, never
+ * markup: the message is untrusted and must render as plain text.
+ */
+export function messageSegments(message: string, keys: readonly string[]): MessageSegment[] {
+  const line = message.split(/\r?\n/, 1)[0] ?? '';
+  if (keys.length === 0 || line === '') {
+    return line === '' ? [] : [{ text: line, ticket: false }];
+  }
+  const escaped = [...keys]
+    .sort((a, b) => b.length - a.length)
+    .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const pattern = new RegExp(`(?<![A-Za-z0-9])(${escaped.join('|')})(?![0-9])`, 'gi');
+  const out: MessageSegment[] = [];
+  let at = 0;
+  for (const match of line.matchAll(pattern)) {
+    const start = match.index ?? 0;
+    if (start > at) out.push({ text: line.slice(at, start), ticket: false });
+    out.push({ text: match[0], ticket: true });
+    at = start + match[0].length;
+  }
+  if (at < line.length) out.push({ text: line.slice(at), ticket: false });
+  return out;
+}
