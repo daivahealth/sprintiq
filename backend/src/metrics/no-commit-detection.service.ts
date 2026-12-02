@@ -125,6 +125,12 @@ export interface RosterEvaluation {
   incomplete: NamedDeveloper[];
   /** Bots, anonymized accounts, and people an admin has excluded. */
   suppressed: NamedDeveloper[];
+  /**
+   * Evaluated and active on the day. Alphabetical. The digest never sends
+   * this; the admin-only weekly report reads it so a green cell can carry a
+   * name (ADR-0009, 2026-12-02 amendment).
+   */
+  active: NamedDeveloper[];
 }
 
 export interface EvaluateRosterInput {
@@ -154,6 +160,7 @@ export function evaluateRoster(input: EvaluateRosterInput): RosterEvaluation {
   const unresolved: { developer: string; addedAs: string }[] = [];
   const incomplete: NamedDeveloper[] = [];
   const suppressed: NamedDeveloper[] = [];
+  const active: NamedDeveloper[] = [];
 
   for (const entry of input.roster) {
     const developer = entry.canonicalDeveloperId;
@@ -175,6 +182,7 @@ export function evaluateRoster(input: EvaluateRosterInput): RosterEvaluation {
       continue;
     }
     if (input.activeSet.has(developer)) {
+      active.push(named);
       continue;
     }
     if (input.incompleteSet.has(developer)) {
@@ -190,8 +198,9 @@ export function evaluateRoster(input: EvaluateRosterInput): RosterEvaluation {
   incomplete.sort((a, b) => a.displayName.localeCompare(b.displayName));
   unresolved.sort((a, b) => a.developer.localeCompare(b.developer));
   suppressed.sort((a, b) => a.displayName.localeCompare(b.displayName));
+  active.sort((a, b) => a.displayName.localeCompare(b.displayName));
 
-  return { flagged, unresolved, incomplete, suppressed };
+  return { flagged, unresolved, incomplete, suppressed, active };
 }
 
 /** Whether the flagged share is too high to be a finding about people. */
@@ -295,6 +304,39 @@ export class NoCommitDetectionService {
   ) {}
 
   /**
+   * The earliest day a multi-day report of this list may start — the audit
+   * route's coverage floor across included organisations
+   * (`GithubAuditSyncService.coverageFloor`). Null when no floor applies.
+   */
+  async earliestReportableDay(tenantId: string): Promise<string | null> {
+    return this.auditSync ? this.auditSync.coverageFloor(tenantId) : null;
+  }
+
+  /**
+   * Why gate 1b would withhold any of `days` right now — the audit sync's
+   * unfinished work, never a person — deduplicated; empty when it would not.
+   * Lets a range report warn before download that days will read "Withheld"
+   * because collection is still catching up. Fails closed like gate 1b: a
+   * check that cannot run is reported as a gap.
+   */
+  async auditSyncGaps(tenantId: string, days: string[]): Promise<string[]> {
+    if (!this.auditSync) return [];
+    const gaps = new Set<string>();
+    for (const day of new Set(days)) {
+      try {
+        const coverage = await this.auditSync.coverageForDay(tenantId, day);
+        if (coverage.applies && !coverage.ok) {
+          coverage.reasons.forEach((r) => gaps.add(r));
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        gaps.add(`coverage could not be checked: ${message}`);
+      }
+    }
+    return [...gaps];
+  }
+
+  /**
    * The admin-only Watchlist view of one day's list (ADR-0009, 2026-10-19
    * amendment). Read-only: it runs the digest's own `detect` and reads the
    * day's run row, and writes nothing — not a run row, not a message.
@@ -373,6 +415,7 @@ export class NoCommitDetectionService {
       unresolved: [],
       incomplete: [],
       suppressed: [],
+      active: [],
     };
 
     // Gate 0: no roster at all. Checked before every other gate, including

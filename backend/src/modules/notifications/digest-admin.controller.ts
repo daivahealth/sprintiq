@@ -1,4 +1,11 @@
-import { Body, Controller, Get, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Post,
+  Query,
+  StreamableFile,
+} from '@nestjs/common';
 import { Type } from 'class-transformer';
 import {
   IsBoolean,
@@ -15,6 +22,7 @@ import { Role } from '../../common/auth/role.enum';
 import { Roles } from '../../common/auth/roles.decorator';
 import { AuthUser } from '../../common/tenancy/tenant-context.service';
 import { MAX_RUNS_LISTED, NotificationsService } from './notifications.service';
+import { CommitReportService } from './commit-report.service';
 
 /**
  * Whether a `YYYY-MM-DD` string names a real calendar date, not merely a
@@ -89,6 +97,26 @@ export class RunDigestDto {
   force?: boolean;
 }
 
+export class CommitReportDto {
+  /** First day of the window, IST date key. Not before the coverage floor. */
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
+    message: 'from must be an IST date key, YYYY-MM-DD',
+  })
+  @IsRealCalendarDateKey({
+    message: 'from must be a real calendar date, YYYY-MM-DD',
+  })
+  from!: string;
+
+  /** Last day of the window, IST date key. Not after the last finished day. */
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
+    message: 'to must be an IST date key, YYYY-MM-DD',
+  })
+  @IsRealCalendarDateKey({
+    message: 'to must be a real calendar date, YYYY-MM-DD',
+  })
+  to!: string;
+}
+
 export class ListDigestRunsDto {
   @IsOptional()
   @Type(() => Number)
@@ -121,7 +149,10 @@ export class ListDigestRunsDto {
  */
 @Controller('admin/notifications/no-commit-digest')
 export class DigestAdminController {
-  constructor(private readonly notifications: NotificationsService) {}
+  constructor(
+    private readonly notifications: NotificationsService,
+    private readonly commitReport: CommitReportService,
+  ) {}
 
   @Roles(Role.ADMIN)
   @Post('run')
@@ -145,5 +176,38 @@ export class DigestAdminController {
     return {
       runs: await this.notifications.listRuns(user.tenantId, dto.limit ?? 10),
     };
+  }
+
+  /**
+   * The window a commit report may cover: the audit coverage floor, the last
+   * finished day, and the longest window. Names nobody, so not audited.
+   */
+  @Roles(Role.ADMIN)
+  @Get('commit-report/bounds')
+  async commitReportBounds(@CurrentUser() user: AuthUser) {
+    return this.commitReport.bounds(user.tenantId);
+  }
+
+  /**
+   * The commit check-in report as an Excel file (ADR-0009, 2026-12-02
+   * amendment): the digest's own per-day list for each weekday from `from` to
+   * `to`, admins only, every download audit-logged by the service.
+   */
+  @Roles(Role.ADMIN)
+  @Get('commit-report')
+  async commitReportFile(
+    @CurrentUser() user: AuthUser,
+    @Query() dto: CommitReportDto,
+  ): Promise<StreamableFile> {
+    const file = await this.commitReport.build(
+      user.tenantId,
+      user.userId,
+      dto.from,
+      dto.to,
+    );
+    return new StreamableFile(file.buffer, {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      disposition: `attachment; filename="${file.filename}"`,
+    });
   }
 }

@@ -589,3 +589,117 @@ describe('rereadBranchHistory with an organisation — guards', () => {
     expect(prisma.githubRefTip.rows).toHaveLength(2);
   });
 });
+
+describe('GithubAuditSyncService.coverageFloor (range report floor)', () => {
+  const INGEST = readGithubAuditConfig({ GITHUB_AUDIT_SYNC_MODE: 'ingest' });
+  const NO_SWEEP = readGithubAuditConfig({
+    GITHUB_AUDIT_SYNC_MODE: 'ingest',
+    GITHUB_AUDIT_FULL_SWEEP_MINUTES: '0',
+  });
+  const FLOOR_NOW = new Date('2026-12-02T04:30:00Z');
+
+  function checkpoint(
+    prisma: ReturnType<typeof fakePrisma>,
+    organization: string,
+    seeded: string,
+  ) {
+    prisma.githubAuditCheckpoint.rows.push({
+      id: `cp-${organization}`,
+      tenantId: 't1',
+      organization,
+      seededAt: new Date(seeded),
+      checkpointAt: FLOOR_NOW,
+    });
+  }
+
+  function sweep(
+    prisma: ReturnType<typeof fakePrisma>,
+    organization: string,
+    startedAt: string,
+    status = 'success',
+  ) {
+    prisma.githubAuditRun.rows.push({
+      id: `sweep-${organization}-${startedAt}`,
+      tenantId: 't1',
+      organization,
+      mode: 'ingest',
+      trigger: 'full_sweep',
+      status,
+      startedAt: new Date(startedAt),
+    });
+  }
+
+  it("is the latest organisation's first successful full sweep, as an IST day", async () => {
+    const { svc, prisma } = setup();
+    seedTenant(prisma, 't1', ['athmahealth/ehr']);
+    seedOrg(prisma, 't1', 'NHWebsite', ['NHWebsite/site']);
+    checkpoint(prisma, 'athmahealth', '2026-10-12T06:44:00Z');
+    checkpoint(prisma, 'NHWebsite', '2026-11-16T11:40:00Z');
+    sweep(prisma, 'athmahealth', '2026-10-19T06:32:00Z');
+    sweep(prisma, 'athmahealth', '2026-11-30T06:32:00Z');
+    sweep(prisma, 'NHWebsite', '2026-11-16T20:00:00Z', 'failed');
+    // 17 Nov 05:34 UTC is 17 Nov in IST.
+    sweep(prisma, 'NHWebsite', '2026-11-17T05:34:35Z');
+    sweep(prisma, 'NHWebsite', '2026-11-20T05:34:35Z');
+
+    await expect(svc.coverageFloor('t1', INGEST, FLOOR_NOW)).resolves.toBe(
+      '2026-11-17',
+    );
+  });
+
+  it('reads the IST day, not the UTC one', async () => {
+    const { svc, prisma } = setup();
+    seedTenant(prisma, 't1', ['athmahealth/ehr']);
+    checkpoint(prisma, 'athmahealth', '2026-10-12T06:44:00Z');
+    // 16 Nov 20:00 UTC is already 17 Nov 01:30 in IST.
+    sweep(prisma, 'athmahealth', '2026-11-16T20:00:00Z');
+
+    await expect(svc.coverageFloor('t1', INGEST, FLOOR_NOW)).resolves.toBe(
+      '2026-11-17',
+    );
+  });
+
+  it('ignores an organisation not yet included in the digest', async () => {
+    const { svc, prisma } = setup();
+    seedTenant(prisma, 't1', ['athmahealth/ehr']);
+    seedOrg(prisma, 't1', 'NHWebsite', ['NHWebsite/site']);
+    checkpoint(prisma, 'athmahealth', '2026-10-12T06:44:00Z');
+    sweep(prisma, 'athmahealth', '2026-10-19T06:32:00Z');
+    // NHWebsite has no seeding pass yet, so it is still `collecting`.
+
+    await expect(svc.coverageFloor('t1', INGEST, FLOOR_NOW)).resolves.toBe(
+      '2026-10-19',
+    );
+  });
+
+  it('is today when an included organisation has never been swept, so nothing reaches back', async () => {
+    const { svc, prisma } = setup();
+    seedTenant(prisma, 't1', ['athmahealth/ehr']);
+    checkpoint(prisma, 'athmahealth', '2026-10-12T06:44:00Z');
+
+    await expect(svc.coverageFloor('t1', INGEST, FLOOR_NOW)).resolves.toBe(
+      '2026-12-02',
+    );
+  });
+
+  it('uses the seeding pass when the full sweep is off', async () => {
+    const { svc, prisma } = setup();
+    seedTenant(prisma, 't1', ['athmahealth/ehr']);
+    checkpoint(prisma, 'athmahealth', '2026-10-12T06:44:00Z');
+
+    await expect(svc.coverageFloor('t1', NO_SWEEP, FLOOR_NOW)).resolves.toBe(
+      '2026-10-12',
+    );
+  });
+
+  it('is null outside ingest mode or with no audit token', async () => {
+    const { svc, prisma } = setup();
+    seedTenant(prisma, 't1', ['athmahealth/ehr'], {});
+    await expect(
+      svc.coverageFloor('t1', INGEST, FLOOR_NOW),
+    ).resolves.toBeNull();
+    await expect(
+      svc.coverageFloor('t1', SHADOW, FLOOR_NOW),
+    ).resolves.toBeNull();
+  });
+});

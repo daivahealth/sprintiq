@@ -27,6 +27,7 @@ const detection = {
     unresolved: [],
     incomplete: [],
     suppressed: [],
+    active: [],
   },
   withhold: null,
   lastSyncAt: new Date('2026-09-18T04:00:00.000Z'),
@@ -402,6 +403,7 @@ describe('NotificationsService.runNoCommitDigest', () => {
           unresolved: [],
           incomplete: [],
           suppressed: [],
+          active: [],
         },
         withhold: {
           outcome: 'skipped_no_roster',
@@ -444,6 +446,7 @@ describe('NotificationsService.runNoCommitDigest', () => {
           unresolved: [],
           incomplete: [],
           suppressed: [],
+          active: [],
         },
         withhold: {
           outcome: 'skipped_no_roster',
@@ -481,6 +484,7 @@ describe('NotificationsService.runNoCommitDigest', () => {
           ],
           incomplete: [],
           suppressed: [],
+          active: [],
         },
         withhold: {
           outcome: 'withheld_unevaluable',

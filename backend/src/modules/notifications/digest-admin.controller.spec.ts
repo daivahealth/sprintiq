@@ -4,6 +4,7 @@ import {
   DigestAdminController,
   ListDigestRunsDto,
   RunDigestDto,
+  CommitReportDto,
 } from './digest-admin.controller';
 
 describe('DigestAdminController', () => {
@@ -18,7 +19,10 @@ describe('DigestAdminController', () => {
     const notifications = {
       runNoCommitDigest: jest.fn().mockResolvedValue({}),
     };
-    const controller = new DigestAdminController(notifications as never);
+    const controller = new DigestAdminController(
+      notifications as never,
+      {} as never,
+    );
 
     await controller.run(admin, { dryRun: true });
 
@@ -31,7 +35,10 @@ describe('DigestAdminController', () => {
 
   it("lists runs for the caller's tenant only, ten by default", async () => {
     const notifications = { listRuns: jest.fn().mockResolvedValue([]) };
-    const controller = new DigestAdminController(notifications as never);
+    const controller = new DigestAdminController(
+      notifications as never,
+      {} as never,
+    );
 
     await expect(controller.runs(admin, {})).resolves.toEqual({ runs: [] });
     expect(notifications.listRuns).toHaveBeenCalledWith('tenant_a', 10);
@@ -97,5 +104,75 @@ describe('RunDigestDto.day validation', () => {
         matches: expect.stringContaining('IST date key'),
       }),
     );
+  });
+});
+
+describe('commit report', () => {
+  const admin = {
+    userId: 'user_1',
+    tenantId: 'tenant_a',
+    email: 'a@example.com',
+    roles: ['admin'],
+  };
+
+  it("builds the caller's tenant's report, attributed to them, as an xlsx attachment", async () => {
+    const commitReport = {
+      build: jest.fn().mockResolvedValue({
+        filename: 'commit-report-2026-11-17_to_2026-11-27.xlsx',
+        buffer: Buffer.from('xlsx'),
+      }),
+    };
+    const controller = new DigestAdminController(
+      {} as never,
+      commitReport as never,
+    );
+
+    const file = await controller.commitReportFile(admin, {
+      from: '2026-11-17',
+      to: '2026-11-27',
+    });
+
+    expect(commitReport.build).toHaveBeenCalledWith(
+      'tenant_a',
+      'user_1',
+      '2026-11-17',
+      '2026-11-27',
+    );
+    const headers = file.getHeaders();
+    expect(headers.type).toBe(
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    expect(headers.disposition).toBe(
+      'attachment; filename="commit-report-2026-11-17_to_2026-11-27.xlsx"',
+    );
+  });
+
+  it("returns the caller's tenant's bounds", async () => {
+    const commitReport = {
+      bounds: jest.fn().mockResolvedValue({ earliestDay: '2026-11-17' }),
+    };
+    const controller = new DigestAdminController(
+      {} as never,
+      commitReport as never,
+    );
+    await controller.commitReportBounds(admin);
+    expect(commitReport.bounds).toHaveBeenCalledWith('tenant_a');
+  });
+
+  function windowErrors(from: unknown, to: unknown) {
+    return validateSync(plainToInstance(CommitReportDto, { from, to }));
+  }
+
+  it('accepts two real dates', () => {
+    expect(windowErrors('2026-11-17', '2026-11-27')).toHaveLength(0);
+  });
+
+  it.each([
+    [undefined, '2026-11-27'],
+    ['2026-11-17', undefined],
+    ['2026-02-30', '2026-03-02'],
+    ['last-week', '2026-11-27'],
+  ])('rejects from=%s to=%s', (from, to) => {
+    expect(windowErrors(from, to)).toHaveLength(1);
   });
 });

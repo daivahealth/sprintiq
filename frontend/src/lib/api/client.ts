@@ -19,7 +19,7 @@ export class ApiError extends Error {
  * base URL from config (never hardcode paths in features), and clears auth on
  * 401 so the app falls back to the login screen.
  */
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function send(path: string, init: RequestInit = {}): Promise<Response> {
   const token = useAuthStore.getState().token;
   const res = await fetch(`${BASE_URL}${path}`, {
     ...init,
@@ -52,15 +52,33 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
     throw new ApiError(res.status, message, details);
   }
+  return res;
+}
 
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await send(path, init);
   if (res.status === 204) {
     return undefined as T;
   }
   return (await res.json()) as T;
 }
 
+/** The filename a `Content-Disposition: attachment` header names, if any. */
+export function attachmentFilename(header: string | null): string | null {
+  const match = header ? /filename="?([^";]+)"?/i.exec(header) : null;
+  return match ? match[1] : null;
+}
+
 export const api = {
   get: <T>(path: string) => request<T>(path),
+  /** A file response (e.g. an Excel report), with the server's filename. */
+  download: async (path: string) => {
+    const res = await send(path);
+    return {
+      blob: await res.blob(),
+      filename: attachmentFilename(res.headers.get('Content-Disposition')),
+    };
+  },
   post: <T>(path: string, body?: unknown) =>
     request<T>(path, {
       method: 'POST',

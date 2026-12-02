@@ -106,7 +106,8 @@ The tracked-roster inactivity digest to Microsoft Teams (BC-15, [features/NOTIFI
 - **`POST /admin/notifications/no-commit-digest/run`** — admin-only. Triggers detection (and, unless `dryRun`, delivery) for the caller's own tenant only; the tenant is taken from the JWT, never a request field. Since 2026-10-30 the run's own `notification.no_commit_digest.*` audit entry names the calling admin (`actorType: 'user'`, `actorId`); only the unattended cron audits as `system`.
 - **`GET /admin/notifications/no-commit-digest/runs`** (2026-10-30) — admin-only, caller's tenant only. Run outcomes and counts, **no names** — which is why, like other admin reads, it is not separately audit-logged.
 - **`GET /dashboards/developer-activity/watchlist/previous-day`** (2026-10-19) — admin-only. The digest's list for one day, in the app (ADR-0009 amendment). Read-only, and every view is audit-logged (`dashboards.watchlist.previous_day.view`), since unlike the routes above it is a read that names people.
-- All four routes are guarded server-side by `@Roles(Role.ADMIN)`, the same enforcement point as every other admin-only route in this document — no client-side gate is trusted.
+- **`GET /admin/notifications/no-commit-digest/commit-report`** (2026-12-02) — admin-only. The digest's list for every weekday in a From–To window (at most 31 days, not before the audit coverage floor) as an Excel file (ADR-0009 amendment). Read-only. Because it names people and the file can leave the app, every download is audit-logged (`notification.commit_report.download`) before the file is produced, and a failed audit write returns no file. Its `…/bounds` companion names nobody.
+- All five routes are guarded server-side by `@Roles(Role.ADMIN)`, the same enforcement point as every other admin-only route in this document — no client-side gate is trusted.
 
 ### 5.3 Sprint Health → Efforts
 

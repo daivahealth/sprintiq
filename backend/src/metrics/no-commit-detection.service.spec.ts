@@ -246,6 +246,7 @@ describe('NoCommitDetectionService audit-sync coverage gate', () => {
         unresolved: [],
         incomplete: [],
         suppressed: [],
+        active: [],
       },
       withhold: {
         outcome: 'withheld_stale_data',
@@ -257,6 +258,56 @@ describe('NoCommitDetectionService audit-sync coverage gate', () => {
     });
     // Short-circuits before the commit read, like gate 1.
     expect(code.listCommitsPage).not.toHaveBeenCalled();
+  });
+
+  describe('auditSyncGaps (range-report warning)', () => {
+    it('collects each day’s reasons once, and nothing for a covered day', async () => {
+      const audit = {
+        coverageForDay: jest
+          .fn()
+          .mockResolvedValueOnce({
+            applies: true,
+            ok: false,
+            reasons: ['1 unfinished range(s): acme/ehr@main', 'shared'],
+          })
+          .mockResolvedValueOnce({
+            applies: true,
+            ok: false,
+            reasons: ['shared'],
+          })
+          .mockResolvedValueOnce({ applies: true, ok: true, reasons: [] }),
+      };
+      const { service } = harness({ audit });
+
+      await expect(
+        service.auditSyncGaps('tenant_a', [
+          '2026-11-17',
+          '2026-12-01',
+          '2026-12-01',
+          '2026-11-20',
+        ]),
+      ).resolves.toEqual(['1 unfinished range(s): acme/ehr@main', 'shared']);
+      // Duplicate days are checked once, each in the caller's tenant.
+      expect(audit.coverageForDay.mock.calls).toEqual([
+        ['tenant_a', '2026-11-17'],
+        ['tenant_a', '2026-12-01'],
+        ['tenant_a', '2026-11-20'],
+      ]);
+    });
+
+    it('reports a gap when the check throws, and none without the audit route', async () => {
+      const audit = {
+        coverageForDay: jest.fn().mockRejectedValue(new Error('db down')),
+      };
+      await expect(
+        harness({ audit }).service.auditSyncGaps('tenant_a', ['2026-11-17']),
+      ).resolves.toEqual(['coverage could not be checked: db down']);
+      await expect(
+        harness({ audit: null }).service.auditSyncGaps('tenant_a', [
+          '2026-11-17',
+        ]),
+      ).resolves.toEqual([]);
+    });
   });
 
   it('fails closed — withholds — when the coverage check throws', async () => {
@@ -436,6 +487,7 @@ describe('NoCommitDetectionService.previousDayView (admin Watchlist view)', () =
         unresolved: [],
         incomplete: [],
         suppressed: [],
+        active: [],
       },
       withhold: null,
       unattributedCommits: 0,
@@ -452,6 +504,7 @@ describe('NoCommitDetectionService.previousDayView (admin Watchlist view)', () =
           unresolved: [{ developer: 'x', addedAs: 'x' }],
           incomplete: [bob],
           suppressed: [],
+          active: [],
         },
       },
       null,
@@ -486,6 +539,7 @@ describe('NoCommitDetectionService.previousDayView (admin Watchlist view)', () =
           unresolved: [],
           incomplete: [],
           suppressed: [],
+          active: [],
         },
         withhold: {
           outcome: 'withheld_stale_data',
@@ -518,6 +572,7 @@ describe('NoCommitDetectionService.previousDayView (admin Watchlist view)', () =
           unresolved: [],
           incomplete: [],
           suppressed: [],
+          active: [],
         },
       },
       {

@@ -411,6 +411,7 @@ describe('empty roster gate (skipped_no_roster)', () => {
       unresolved: [],
       incomplete: [],
       suppressed: [],
+      active: [],
     });
     expect(result.unattributedCommits).toBe(0);
     // Gate 0 short-circuits before any per-developer evaluation, same as

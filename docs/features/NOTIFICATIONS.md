@@ -173,6 +173,30 @@ An unrecognised value (`DIGEST_CRON_ENABLED=flase`) fails `validateEnv` at boot 
 
 ---
 
+### 8.4 Commit check-in report (2026-12-02)
+
+`GET /admin/notifications/no-commit-digest/commit-report?from=&to=` is admin-only and was decided as an [ADR-0009](../ADR/0009-attributed-commit-digest.md) amendment. It is the "Commit check-in report" panel on Engineering Activity → Developers with No GH-Recorded Activity, under the roster it reports on. The admin picks From and To. The file is an Excel grid with tracked developers A–Z down the side and every weekday in the window across the top; weekends are left out, and the sheet says how many weekdays it covers.
+
+`CommitReportService` (`backend/src/modules/notifications/commit-report.service.ts`) validates the window, then runs `detect()` once per weekday. The pure `buildCommitGrid` (`commit-report.ts`) maps each day's evaluation to a cell:
+
+| Cell | Colour | From |
+|---|---|---|
+| Committed | green | `evaluation.active` |
+| No commit | red | `evaluation.flagged`, the names that day's digest carries |
+| Data incomplete | grey | `evaluation.incomplete` |
+| Withheld | grey | any `withhold`; the whole day, for everyone |
+| Not evaluated | grey | not evaluated that day (unresolved or suppressed then) |
+
+**The window.** `from` can't be earlier than the **coverage floor**, `GithubAuditSyncService.coverageFloor`, which the detection service exposes as `earliestReportableDay`. For each included organisation the floor is the IST day its first successful ingest-mode full sweep started (its seeding pass when the full sweep is off). Across organisations it is the latest of those days. An organisation the route applies to that has neither yet sets the floor to today, so nothing can be reported.
+
+The floor exists because gate 1b (`coverageForDay`) only asks whether a sweep has run *since* a day ended. A day from before an organisation was connected would pass that gate, and the report would mark that organisation's developers red for commits SprintIQ never collected. On the reference tenant the floor is 17 Nov 2026, NHWebsite's first sweep. `to` must be a finished day, and the window is at most 31 days.
+
+`GET …/commit-report/bounds` returns all three limits so the date pickers can't leave them. The server re-checks every one.
+
+**Withheld days come and go.** Gate 1b also withholds a day while *any* audit range created since that day is `pending` or `failed`, with no upper bound. So during a sync, every recent day can read "Withheld" until the scheduler executes the open ranges, and the same window downloaded a few minutes later fills in. That is the gate working, not the report. So the panel says so before download: `…/bounds` also returns `syncGaps` (`NoCommitDetectionService.auditSyncGaps`, gate 1b's reasons at the two ends of the allowed range: unfinished ranges are strictest at the earliest day, the sweep and checkpoint conditions at the latest, so the two ends cover every day between). While it is non-empty the panel shows a "GitHub sync is still catching up" notice with the first three reasons and rechecks every minute; the download stays enabled, because a day-specific withhold could still leave other days filled.
+
+`evaluation.active` (added to `RosterEvaluation` for this report) lists the evaluated, active people A–Z. The digest itself never sends it. Rows are everyone who was active, named or incomplete on at least one day. Unresolved and suppressed accounts are never rows. The sheet opens with `DIGEST_RULE_TEXT`, and its notes give each day's withhold reason, unresolved-roster count and unattributed-commit count. There is no totals column. Every download is audited (`notification.commit_report.download`) before the file is built, and nothing is posted or recorded as a run. Wire contract: [api/README.md §8.1](../api/README.md).
+
 ## 9. Change policy
 
 Any change to the active-set definition, the suppression predicates, a withhold gate's threshold or existence, the outcome vocabulary, whether the card shows the rule text, or the roster/run endpoints **must** update this document in the same session (Documentation-First per `CLAUDE.md`/`AGENTS.md`). Widening the active set beyond `developersWithSignal` must be made in the Overview board first (DASHBOARDS.md §4.4.1) and inherited here, per §2. Any change to who this feature notifies, or any new attributed individual-level notification, requires its own ADR under CLAUDE.md's ethics-first rule — it does not inherit ADR-0009.
