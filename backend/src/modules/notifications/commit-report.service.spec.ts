@@ -28,6 +28,7 @@ describe('CommitReportService', () => {
         Promise.resolve(detectionFor(day)),
       ),
       earliestReportableDay: jest.fn().mockResolvedValue(earliestDay),
+      auditSyncGaps: jest.fn().mockResolvedValue([] as string[]),
     };
     const audit = { record: jest.fn().mockResolvedValue(undefined) };
     const service = new CommitReportService(detection as never, audit as never);
@@ -40,8 +41,36 @@ describe('CommitReportService', () => {
       earliestDay: '2026-11-17',
       latestDay: '2026-12-01',
       maxDays: 31,
+      syncGaps: [],
     });
     expect(detection.earliestReportableDay).toHaveBeenCalledWith('tenant_a');
+  });
+
+  it('checks sync coverage at both ends of the allowed range and passes the gaps on', async () => {
+    const { service, detection } = setup();
+    detection.auditSyncGaps.mockResolvedValue(['2 unfinished range(s): x@y']);
+
+    const bounds = await service.bounds('tenant_a', NOW);
+
+    expect(detection.auditSyncGaps).toHaveBeenCalledWith('tenant_a', [
+      '2026-11-17',
+      '2026-12-01',
+    ]);
+    expect(bounds.syncGaps).toEqual(['2 unfinished range(s): x@y']);
+  });
+
+  it('checks only the last finished day when there is no floor', async () => {
+    const { service, detection } = setup(null);
+    await service.bounds('tenant_a', NOW);
+    expect(detection.auditSyncGaps).toHaveBeenCalledWith('tenant_a', [
+      '2026-12-01',
+    ]);
+  });
+
+  it('does not run the sync check when building a file', async () => {
+    const { service, detection } = setup();
+    await service.build('tenant_a', 'user_1', '2026-11-23', '2026-11-24', NOW);
+    expect(detection.auditSyncGaps).not.toHaveBeenCalled();
   });
 
   it('runs the digest detection for each weekday in the window, in the tenant', async () => {

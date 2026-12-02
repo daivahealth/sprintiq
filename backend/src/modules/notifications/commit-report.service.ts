@@ -25,6 +25,12 @@ export interface CommitReportBounds {
   /** Latest `to` allowed — the last day that has finished in IST. */
   latestDay: string;
   maxDays: number;
+  /**
+   * Why the digest's audit-coverage gate would withhold days in the allowed
+   * range right now (sync still catching up); empty when it would not. Names
+   * repositories and branches, never people.
+   */
+  syncGaps: string[];
 }
 
 /** The IST date key one calendar day before `key`. */
@@ -53,10 +59,27 @@ export class CommitReportService {
     tenantId: string,
     now: Date = new Date(),
   ): Promise<CommitReportBounds> {
+    const { earliestDay, latestDay } = await this.limits(tenantId, now);
+    // Gate 1b's conditions are monotone in the day: unfinished ranges block
+    // every day since they were created (strictest at the earliest day), and
+    // "a sweep since the day ended" is strictest at the latest. Checking both
+    // ends covers every day between them.
+    const ends =
+      earliestDay && earliestDay <= latestDay
+        ? [earliestDay, latestDay]
+        : [latestDay];
+    return {
+      earliestDay,
+      latestDay,
+      maxDays: MAX_REPORT_DAYS,
+      syncGaps: await this.detection.auditSyncGaps(tenantId, ends),
+    };
+  }
+
+  private async limits(tenantId: string, now: Date) {
     return {
       earliestDay: await this.detection.earliestReportableDay(tenantId),
       latestDay: dayBefore(istDateKey(now)),
-      maxDays: MAX_REPORT_DAYS,
     };
   }
 
@@ -67,7 +90,7 @@ export class CommitReportService {
     to: string,
     now: Date = new Date(),
   ): Promise<CommitReportFile> {
-    const { earliestDay, latestDay } = await this.bounds(tenantId, now);
+    const { earliestDay, latestDay } = await this.limits(tenantId, now);
     if (from > to) {
       throw new BadRequestException('from must be on or before to');
     }

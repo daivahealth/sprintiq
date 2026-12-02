@@ -7,6 +7,7 @@ import {
   commitReportUrl,
   defaultWindow,
   fallbackFilename,
+  syncNotice,
   weekdayCount,
   windowProblem,
   type CommitReportBounds,
@@ -35,6 +36,7 @@ export function CommitReportPanelView({
 }: CommitReportPanelViewProps) {
   const problem = bounds ? windowProblem(range, bounds) : null;
   const weekdays = bounds && !problem ? weekdayCount(range.from, range.to) : null;
+  const sync = bounds ? syncNotice(bounds) : null;
   return (
     <Card className="space-y-3">
       <div className="flex items-center justify-between gap-2">
@@ -52,6 +54,25 @@ export function CommitReportPanelView({
         A–Z, not a ranking. Admins only; every download is audit-logged.
       </p>
       {boundsError ? <p className="text-sm text-danger-fg">{boundsError}</p> : null}
+      {sync ? (
+        <div
+          role="status"
+          className="space-y-1 rounded-md border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-fg"
+        >
+          <p className="font-semibold">GitHub sync is still catching up — days in this window will read Withheld.</p>
+          <p>
+            The digest won&apos;t mark anyone red while commits may still be arriving. Pending work usually
+            clears within a few minutes (this notice rechecks every minute); a failed or truncated range needs a
+            retry or dismiss on Sync Status.
+          </p>
+          <ul className="list-disc pl-4">
+            {sync.gaps.map((gap) => (
+              <li key={gap}>{gap}</li>
+            ))}
+            {sync.more > 0 ? <li>and {sync.more} more</li> : null}
+          </ul>
+        </div>
+      ) : null}
       {bounds ? (
         <div className="flex flex-wrap items-end gap-3">
           <label className="flex flex-col gap-1 text-xs text-fg-subtle">
@@ -113,6 +134,9 @@ export function CommitReportPanel() {
   const bounds = useQuery({
     queryKey: ['admin', 'commit-report-bounds'],
     queryFn: () => api.get<CommitReportBounds>(COMMIT_REPORT_BOUNDS_URL),
+    // Recheck every minute while the sync is behind, so the warning clears
+    // on its own once the open ranges have run.
+    refetchInterval: (query) => ((query.state.data?.syncGaps.length ?? 0) > 0 ? 60_000 : false),
   });
   const [range, setRange] = useState<CommitReportWindow>({ from: '', to: '' });
 
@@ -128,6 +152,8 @@ export function CommitReportPanel() {
       const file = await api.download(commitReportUrl(w));
       saveBlob(file.blob, file.filename ?? fallbackFilename(w));
     },
+    // The sheet may have come back withheld; refresh the warning to match.
+    onSettled: () => void bounds.refetch(),
   });
 
   return (

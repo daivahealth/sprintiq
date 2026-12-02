@@ -11,6 +11,26 @@ export interface CommitReportBounds {
   /** Latest allowed `to`: the last finished IST day. */
   latestDay: string;
   maxDays: number;
+  /**
+   * Why the digest's audit-coverage gate would withhold days right now (the
+   * GitHub sync still catching up). Empty when it would not.
+   */
+  syncGaps: string[];
+}
+
+/** How many sync gaps the panel lists before summarising the rest. */
+export const SYNC_GAPS_SHOWN = 3;
+
+/**
+ * The warning the panel shows before download while the sync is behind, or
+ * null when nothing would be withheld for that reason.
+ */
+export function syncNotice(bounds: CommitReportBounds): { gaps: string[]; more: number } | null {
+  if (bounds.syncGaps.length === 0) return null;
+  return {
+    gaps: bounds.syncGaps.slice(0, SYNC_GAPS_SHOWN),
+    more: Math.max(0, bounds.syncGaps.length - SYNC_GAPS_SHOWN),
+  };
 }
 
 export interface CommitReportWindow {

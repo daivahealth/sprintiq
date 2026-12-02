@@ -7,6 +7,7 @@ import {
   commitReportUrl,
   defaultWindow,
   fallbackFilename,
+  syncNotice,
   weekdayCount,
   windowLength,
   windowProblem,
@@ -14,7 +15,7 @@ import {
 } from './commit-report-logic';
 
 // As of Wed 2 Dec 2026: the floor is 17 Nov, the last finished day is Tue 1 Dec.
-const BOUNDS: CommitReportBounds = { earliestDay: '2026-11-17', latestDay: '2026-12-01', maxDays: 31 };
+const BOUNDS: CommitReportBounds = { earliestDay: '2026-11-17', latestDay: '2026-12-01', maxDays: 31, syncGaps: [] };
 
 describe('window helpers', () => {
   it('counts weekdays and leaves weekends out', () => {
@@ -47,7 +48,7 @@ describe('defaultWindow', () => {
   });
 
   it('on a Saturday opens on the week just ended', () => {
-    expect(defaultWindow({ earliestDay: null, latestDay: '2026-11-27', maxDays: 31 })).toEqual({
+    expect(defaultWindow({ earliestDay: null, latestDay: '2026-11-27', maxDays: 31, syncGaps: [] })).toEqual({
       from: '2026-11-23',
       to: '2026-11-27',
     });
@@ -118,12 +119,34 @@ describe('CommitReportPanelView', () => {
   it('says why a window is refused and disables the download', () => {
     const html = render({ range: { from: '2026-11-28', to: '2026-11-29' } });
     expect(html).toContain('no weekdays');
-    expect(html).toMatch(/<button[^>]*disabled/);
+    expect(html).toMatch(/<button[^>]*\sdisabled=""/);
   });
 
   it('shows progress and server errors', () => {
     const html = render({ pending: true, errorMessage: 'the window can be at most 31 days' });
     expect(html).toContain('Building report…');
     expect(html).toContain('the window can be at most 31 days');
+  });
+
+  it('shows no sync warning when nothing would be withheld for it', () => {
+    expect(render()).not.toContain('still catching up');
+  });
+
+  it('warns before download while the sync is behind, listing the first gaps, and still allows the download', () => {
+    const html = render({
+      bounds: { ...BOUNDS, syncGaps: ['3 unfinished range(s): acme/ehr@main', 'b', 'c', 'd', 'e'] },
+    });
+    expect(html).toContain('GitHub sync is still catching up');
+    expect(html).toContain('3 unfinished range(s): acme/ehr@main');
+    expect(html).toContain('and 2 more');
+    expect(html).not.toMatch(/<button[^>]*\sdisabled=""/);
+  });
+});
+
+describe('syncNotice', () => {
+  it('is null with no gaps and caps the list otherwise', () => {
+    expect(syncNotice(BOUNDS)).toBeNull();
+    expect(syncNotice({ ...BOUNDS, syncGaps: ['a', 'b'] })).toEqual({ gaps: ['a', 'b'], more: 0 });
+    expect(syncNotice({ ...BOUNDS, syncGaps: ['a', 'b', 'c', 'd'] })).toEqual({ gaps: ['a', 'b', 'c'], more: 1 });
   });
 });
