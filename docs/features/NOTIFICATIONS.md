@@ -173,9 +173,11 @@ An unrecognised value (`DIGEST_CRON_ENABLED=flase`) fails `validateEnv` at boot 
 
 ---
 
-### 8.4 Weekly report (2026-12-02)
+### 8.4 Commit check-in report (2026-12-02)
 
-`GET /admin/notifications/no-commit-digest/weekly-report?weekStart=` — admin-only. It is the "Weekly insights" button in Configurations → Notifications, decided as an [ADR-0009](../ADR/0009-attributed-commit-digest.md) amendment. It returns one Mon–Fri week as an Excel grid: tracked developers A–Z down the side, weekdays across the top. `WeeklyCommitReportService` (`backend/src/modules/notifications/weekly-commit-report.service.ts`) runs `detect()` for each weekday that has finished in IST, and the pure `buildWeeklyGrid` (`weekly-commit-report.ts`) maps each day's evaluation to a cell:
+`GET /admin/notifications/no-commit-digest/commit-report?from=&to=` is admin-only and was decided as an [ADR-0009](../ADR/0009-attributed-commit-digest.md) amendment. It is the "Commit check-in report" panel on Engineering Activity → Developers with No GH-Recorded Activity, under the roster it reports on. The admin picks From and To. The file is an Excel grid with tracked developers A–Z down the side and every weekday in the window across the top; weekends are left out, and the sheet says how many weekdays it covers.
+
+`CommitReportService` (`backend/src/modules/notifications/commit-report.service.ts`) validates the window, then runs `detect()` once per weekday. The pure `buildCommitGrid` (`commit-report.ts`) maps each day's evaluation to a cell:
 
 | Cell | Colour | From |
 |---|---|---|
@@ -184,9 +186,16 @@ An unrecognised value (`DIGEST_CRON_ENABLED=flase`) fails `validateEnv` at boot 
 | Data incomplete | grey | `evaluation.incomplete` |
 | Withheld | grey | any `withhold`; the whole day, for everyone |
 | Not evaluated | grey | not evaluated that day (unresolved or suppressed then) |
-| Not yet | grey | the day has not finished; `detect()` is not run |
 
-`evaluation.active` (added to `RosterEvaluation` for this report) is the evaluated, active people A–Z. The digest itself never sends it. Rows are everyone who was active, named or incomplete on at least one day. Unresolved and suppressed accounts are never rows. The sheet opens with `DIGEST_RULE_TEXT`, and its notes give each day's withhold reason, unresolved-roster count and unattributed-commit count. There is no totals column. Every download is audited (`notification.weekly_commit_report.download`) before the file is built, and nothing is posted or recorded as a run. Wire contract: [api/README.md §8.1](../api/README.md).
+**The window.** `from` can't be earlier than the **coverage floor**, `GithubAuditSyncService.coverageFloor`, which the detection service exposes as `earliestReportableDay`. For each included organisation the floor is the IST day its first successful ingest-mode full sweep started (its seeding pass when the full sweep is off). Across organisations it is the latest of those days. An organisation the route applies to that has neither yet sets the floor to today, so nothing can be reported.
+
+The floor exists because gate 1b (`coverageForDay`) only asks whether a sweep has run *since* a day ended. A day from before an organisation was connected would pass that gate, and the report would mark that organisation's developers red for commits SprintIQ never collected. On the reference tenant the floor is 17 Nov 2026, NHWebsite's first sweep. `to` must be a finished day, and the window is at most 31 days.
+
+`GET …/commit-report/bounds` returns all three limits so the date pickers can't leave them. The server re-checks every one.
+
+**Withheld days come and go.** Gate 1b also withholds a day while *any* audit range created since that day is `pending` or `failed`, with no upper bound. So during a sync, every recent day can read "Withheld" until the scheduler executes the open ranges, and the same window downloaded a few minutes later fills in. That is the gate working, not the report.
+
+`evaluation.active` (added to `RosterEvaluation` for this report) lists the evaluated, active people A–Z. The digest itself never sends it. Rows are everyone who was active, named or incomplete on at least one day. Unresolved and suppressed accounts are never rows. The sheet opens with `DIGEST_RULE_TEXT`, and its notes give each day's withhold reason, unresolved-roster count and unattributed-commit count. There is no totals column. Every download is audited (`notification.commit_report.download`) before the file is built, and nothing is posted or recorded as a run. Wire contract: [api/README.md §8.1](../api/README.md).
 
 ## 9. Change policy
 

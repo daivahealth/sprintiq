@@ -304,6 +304,15 @@ export class NoCommitDetectionService {
   ) {}
 
   /**
+   * The earliest day a multi-day report of this list may start — the audit
+   * route's coverage floor across included organisations
+   * (`GithubAuditSyncService.coverageFloor`). Null when no floor applies.
+   */
+  async earliestReportableDay(tenantId: string): Promise<string | null> {
+    return this.auditSync ? this.auditSync.coverageFloor(tenantId) : null;
+  }
+
+  /**
    * The admin-only Watchlist view of one day's list (ADR-0009, 2026-10-19
    * amendment). Read-only: it runs the digest's own `detect` and reads the
    * day's run row, and writes nothing — not a run row, not a message.

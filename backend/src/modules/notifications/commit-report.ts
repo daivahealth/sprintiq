@@ -6,13 +6,17 @@ import type {
 } from '../../metrics/no-commit-detection.service';
 
 /**
- * The admin-only weekly commit report (ADR-0009, 2026-12-02 amendment): the
- * daily digest's own list, one Mon–Fri week at a time, as an Excel grid.
+ * The admin-only commit check-in report (ADR-0009, 2026-12-02 amendment): the
+ * daily digest's own list over a from–to window, one column per weekday, as
+ * an Excel grid.
  *
  * Every cell comes from `NoCommitDetectionService.detect` for that day, so a
  * red cell is exactly a name the digest would have sent, and a day the digest
  * would withhold is grey for everyone. Nothing here decides who is active.
  */
+
+/** Longest window, in calendar days counting both ends. Each weekday is a full detection. */
+export const MAX_REPORT_DAYS = 31;
 
 /**
  * - `committed`: green — a qualifying commit that day (`DIGEST_RULE_TEXT`).
@@ -20,104 +24,81 @@ import type {
  * - `incomplete`: grey — their commit data for the day is incomplete.
  * - `withheld`: grey — the digest would withhold every name that day.
  * - `not_evaluated`: grey — unresolved or suppressed that day.
- * - `not_yet`: grey — the day has not finished in IST.
  */
-export type WeeklyCellState =
-  | 'committed'
-  | 'no_commit'
-  | 'incomplete'
-  | 'withheld'
-  | 'not_evaluated'
-  | 'not_yet';
+export type CommitCellState =
+  'committed' | 'no_commit' | 'incomplete' | 'withheld' | 'not_evaluated';
 
-export interface WeeklyReportDay {
+export interface CommitReportDay {
   day: string;
-  /** `pending` when the day has not finished; detection was not run. */
-  status: 'evaluated' | 'withheld' | 'pending';
+  status: 'evaluated' | 'withheld';
   /** Why names are withheld that day, as the digest would record it. */
   withheld: { outcome: DigestOutcome; detail: string } | null;
   unresolvedCount: number;
   unattributedCommits: number;
 }
 
-export interface WeeklyReportRow {
+export interface CommitReportRow {
   developer: string;
   displayName: string;
-  cells: WeeklyCellState[];
+  cells: CommitCellState[];
 }
 
-export interface WeeklyReportGrid {
-  weekStart: string;
-  days: WeeklyReportDay[];
+export interface CommitReportGrid {
+  from: string;
+  to: string;
+  /** The weekdays in the window, in order — one column each. */
+  days: CommitReportDay[];
   /** Alphabetical by display name, never by count. No totals. */
-  rows: WeeklyReportRow[];
+  rows: CommitReportRow[];
   ruleText: string;
   githubOrganizations: string[];
 }
 
-/** One weekday's input: its detection, or null when the day has not finished. */
-export interface WeeklyDayInput {
-  day: string;
-  detection: DigestDetection | null;
+function weekday(key: string): number {
+  return new Date(`${key}T00:00:00.000Z`).getUTCDay();
 }
 
-/** Whether a `YYYY-MM-DD` key names a Monday, independent of server timezone. */
-export function isMonday(key: string): boolean {
-  return new Date(`${key}T00:00:00.000Z`).getUTCDay() === 1;
+/** Calendar days from `from` to `to`, counting both ends. */
+export function windowLength(from: string, to: string): number {
+  const ms =
+    new Date(`${to}T00:00:00.000Z`).getTime() -
+    new Date(`${from}T00:00:00.000Z`).getTime();
+  return Math.round(ms / 86_400_000) + 1;
 }
 
-/** The five IST date keys Mon–Fri of the week starting `weekStart` (a Monday). */
-export function weekdayKeys(weekStart: string): string[] {
-  const start = new Date(`${weekStart}T00:00:00.000Z`).getTime();
-  return [0, 1, 2, 3, 4].map((offset) =>
-    new Date(start + offset * 86_400_000).toISOString().slice(0, 10),
-  );
-}
-
-/**
- * The Monday of the most recent fully finished Mon–Fri week, as of `todayKey`
- * (an IST date key). On a Saturday or Sunday that is the week just ended.
- */
-export function lastCompletedWeekStart(todayKey: string): string {
-  const today = new Date(`${todayKey}T00:00:00.000Z`);
-  const weekday = today.getUTCDay(); // 0 = Sunday
-  const daysSinceMonday = (weekday + 6) % 7;
-  const thisMonday = today.getTime() - daysSinceMonday * 86_400_000;
-  // Friday has finished only once Saturday starts.
-  const finished = weekday === 6 || weekday === 0;
-  const monday = finished ? thisMonday : thisMonday - 7 * 86_400_000;
-  return new Date(monday).toISOString().slice(0, 10);
+/** The Mon–Fri IST date keys from `from` to `to` inclusive. Weekends are left out. */
+export function weekdaysBetween(from: string, to: string): string[] {
+  const out: string[] = [];
+  let ms = new Date(`${from}T00:00:00.000Z`).getTime();
+  const end = new Date(`${to}T00:00:00.000Z`).getTime();
+  for (; ms <= end; ms += 86_400_000) {
+    const key = new Date(ms).toISOString().slice(0, 10);
+    const w = weekday(key);
+    if (w !== 0 && w !== 6) out.push(key);
+  }
+  return out;
 }
 
 /**
- * Pure: five days' detections into one grid.
+ * Pure: one detection per weekday into one grid.
  *
  * Rows are everyone evaluated on at least one day (active, named or
  * incomplete). Unresolved and suppressed people are never rows — the digest
  * never names them, so neither does this.
  */
-export function buildWeeklyGrid(
-  weekStart: string,
-  inputs: readonly WeeklyDayInput[],
-): WeeklyReportGrid {
+export function buildCommitGrid(
+  from: string,
+  to: string,
+  detections: readonly DigestDetection[],
+): CommitReportGrid {
   const names = new Map<string, string>();
-  const perDay: Map<string, WeeklyCellState>[] = [];
-  const days: WeeklyReportDay[] = [];
+  const perDay: Map<string, CommitCellState>[] = [];
+  const days: CommitReportDay[] = [];
   const organisations = new Set<string>();
 
-  for (const { day, detection } of inputs) {
-    const states = new Map<string, WeeklyCellState>();
+  for (const detection of detections) {
+    const states = new Map<string, CommitCellState>();
     perDay.push(states);
-    if (!detection) {
-      days.push({
-        day,
-        status: 'pending',
-        withheld: null,
-        unresolvedCount: 0,
-        unattributedCommits: 0,
-      });
-      continue;
-    }
     for (const org of detection.githubOrganizations ?? []) {
       organisations.add(org);
     }
@@ -133,7 +114,7 @@ export function buildWeeklyGrid(
       states.set(person.developer, withhold ? 'withheld' : state);
     }
     days.push({
-      day,
+      day: detection.reportedDay,
       status: withhold ? 'withheld' : 'evaluated',
       withheld: withhold,
       unresolvedCount: evaluation.unresolved.length,
@@ -141,12 +122,11 @@ export function buildWeeklyGrid(
     });
   }
 
-  const rows: WeeklyReportRow[] = [...names.entries()]
+  const rows: CommitReportRow[] = [...names.entries()]
     .map(([developer, displayName]) => ({
       developer,
       displayName,
-      cells: days.map((d, i): WeeklyCellState => {
-        if (d.status === 'pending') return 'not_yet';
+      cells: days.map((d, i): CommitCellState => {
         if (d.status === 'withheld') return 'withheld';
         return perDay[i].get(developer) ?? 'not_evaluated';
       }),
@@ -155,7 +135,8 @@ export function buildWeeklyGrid(
     .sort((a, b) => a.displayName.localeCompare(b.displayName));
 
   return {
-    weekStart,
+    from,
+    to,
     days,
     rows,
     ruleText: DIGEST_RULE_TEXT,
@@ -164,31 +145,31 @@ export function buildWeeklyGrid(
 }
 
 /** Cell text, so the sheet still reads in greyscale or for colour-blind readers. */
-export const CELL_LABEL: Record<WeeklyCellState, string> = {
+export const CELL_LABEL: Record<CommitCellState, string> = {
   committed: 'Committed',
   no_commit: 'No commit',
   incomplete: 'Data incomplete',
   withheld: 'Withheld',
   not_evaluated: 'Not evaluated',
-  not_yet: 'Not yet',
 };
 
-const FILL: Record<WeeklyCellState, string> = {
+const GREY_FILL = 'FFE7E6E6';
+const GREY_FONT = 'FF595959';
+
+const FILL: Record<CommitCellState, string> = {
   committed: 'FFC6EFCE',
   no_commit: 'FFFFC7CE',
-  incomplete: 'FFE7E6E6',
-  withheld: 'FFE7E6E6',
-  not_evaluated: 'FFE7E6E6',
-  not_yet: 'FFE7E6E6',
+  incomplete: GREY_FILL,
+  withheld: GREY_FILL,
+  not_evaluated: GREY_FILL,
 };
 
-const FONT: Record<WeeklyCellState, string> = {
+const FONT: Record<CommitCellState, string> = {
   committed: 'FF006100',
   no_commit: 'FF9C0006',
-  incomplete: 'FF595959',
-  withheld: 'FF595959',
-  not_evaluated: 'FF595959',
-  not_yet: 'FF595959',
+  incomplete: GREY_FONT,
+  withheld: GREY_FONT,
+  not_evaluated: GREY_FONT,
 };
 
 const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -213,25 +194,27 @@ export function dayHeading(key: string): string {
   return `${WEEKDAY[d.getUTCDay()]} ${d.getUTCDate()} ${MONTH[d.getUTCMonth()]}`;
 }
 
-/** Download filename for a week. */
-export function weeklyReportFilename(weekStart: string): string {
-  return `weekly-commit-report-${weekStart}.xlsx`;
+/** Download filename for a window. */
+export function commitReportFilename(from: string, to: string): string {
+  return `commit-report-${from}_to_${to}.xlsx`;
 }
 
 /** Renders the grid as a one-sheet workbook. */
-export async function renderWeeklyWorkbook(
-  grid: WeeklyReportGrid,
+export async function renderCommitWorkbook(
+  grid: CommitReportGrid,
   generatedAt: Date,
 ): Promise<Buffer> {
   const workbook = new Workbook();
   workbook.creator = 'SprintIQ';
   workbook.created = generatedAt;
   const sheet = workbook.addWorksheet('Daily commits');
-  const lastDay = grid.days[grid.days.length - 1]?.day ?? grid.weekStart;
 
   sheet.addRow([
-    `Weekly commit check-in — ${dayHeading(grid.weekStart)} to ${dayHeading(lastDay)} (IST)`,
+    `Commit check-in — ${dayHeading(grid.from)} to ${dayHeading(grid.to)} (IST)`,
   ]).font = { bold: true, size: 14 };
+  sheet.addRow([
+    `${grid.days.length} weekday${grid.days.length === 1 ? '' : 's'} in this window; weekends are not included.`,
+  ]);
   sheet.addRow([`Rule: ${grid.ruleText}`]);
   if (grid.githubOrganizations.length > 0) {
     sheet.addRow([
@@ -255,7 +238,7 @@ export async function renderWeeklyWorkbook(
 
   if (grid.rows.length === 0) {
     sheet.addRow([
-      'Nobody can be listed for this week — every day was withheld or has not finished.',
+      'Nobody can be listed for this window — every day in it was withheld.',
     ]);
   }
   for (const row of grid.rows) {
@@ -279,9 +262,6 @@ export async function renderWeeklyWorkbook(
   sheet.addRow(['Notes']).font = { bold: true };
   for (const day of grid.days) {
     const parts: string[] = [];
-    if (day.status === 'pending') {
-      parts.push('Day not finished yet — not evaluated.');
-    }
     if (day.withheld) {
       parts.push(`Withheld (${day.withheld.outcome}): ${day.withheld.detail}`);
     }
@@ -305,7 +285,7 @@ export async function renderWeeklyWorkbook(
 
   sheet.getColumn(1).width = 28;
   for (let i = 0; i < grid.days.length; i += 1) {
-    sheet.getColumn(i + 2).width = 16;
+    sheet.getColumn(i + 2).width = 14;
   }
 
   const buffer = await workbook.xlsx.writeBuffer();

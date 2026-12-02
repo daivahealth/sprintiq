@@ -22,8 +22,7 @@ import { Role } from '../../common/auth/role.enum';
 import { Roles } from '../../common/auth/roles.decorator';
 import { AuthUser } from '../../common/tenancy/tenant-context.service';
 import { MAX_RUNS_LISTED, NotificationsService } from './notifications.service';
-import { isMonday } from './weekly-commit-report';
-import { WeeklyCommitReportService } from './weekly-commit-report.service';
+import { CommitReportService } from './commit-report.service';
 
 /**
  * Whether a `YYYY-MM-DD` string names a real calendar date, not merely a
@@ -78,23 +77,6 @@ function IsRealCalendarDateKey(validationOptions?: ValidationOptions) {
   };
 }
 
-/** class-validator decorator: the date key names a Monday. */
-function IsMondayKey(validationOptions?: ValidationOptions) {
-  return function (object: object, propertyName: string) {
-    registerDecorator({
-      name: 'isMondayKey',
-      target: object.constructor,
-      propertyName,
-      options: validationOptions,
-      validator: {
-        validate(value: unknown): boolean {
-          return typeof value === 'string' && isMonday(value);
-        },
-      },
-    });
-  };
-}
-
 export class RunDigestDto {
   /** IST day key. Defaults to the previous working day. */
   @IsOptional()
@@ -115,17 +97,24 @@ export class RunDigestDto {
   force?: boolean;
 }
 
-export class WeeklyReportDto {
-  /** Monday (IST date key) of the week. Defaults to the last finished Mon–Fri week. */
-  @IsOptional()
+export class CommitReportDto {
+  /** First day of the window, IST date key. Not before the coverage floor. */
   @Matches(/^\d{4}-\d{2}-\d{2}$/, {
-    message: 'weekStart must be an IST date key, YYYY-MM-DD',
+    message: 'from must be an IST date key, YYYY-MM-DD',
   })
   @IsRealCalendarDateKey({
-    message: 'weekStart must be a real calendar date, YYYY-MM-DD',
+    message: 'from must be a real calendar date, YYYY-MM-DD',
   })
-  @IsMondayKey({ message: 'weekStart must be a Monday' })
-  weekStart?: string;
+  from!: string;
+
+  /** Last day of the window, IST date key. Not after the last finished day. */
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
+    message: 'to must be an IST date key, YYYY-MM-DD',
+  })
+  @IsRealCalendarDateKey({
+    message: 'to must be a real calendar date, YYYY-MM-DD',
+  })
+  to!: string;
 }
 
 export class ListDigestRunsDto {
@@ -162,7 +151,7 @@ export class ListDigestRunsDto {
 export class DigestAdminController {
   constructor(
     private readonly notifications: NotificationsService,
-    private readonly weeklyReport: WeeklyCommitReportService,
+    private readonly commitReport: CommitReportService,
   ) {}
 
   @Roles(Role.ADMIN)
@@ -190,20 +179,31 @@ export class DigestAdminController {
   }
 
   /**
-   * The weekly commit report as an Excel file (ADR-0009, 2026-12-02
-   * amendment): the digest's own per-day list for one Mon–Fri week, admins
-   * only, every download audit-logged by the service.
+   * The window a commit report may cover: the audit coverage floor, the last
+   * finished day, and the longest window. Names nobody, so not audited.
    */
   @Roles(Role.ADMIN)
-  @Get('weekly-report')
-  async weekly(
+  @Get('commit-report/bounds')
+  async commitReportBounds(@CurrentUser() user: AuthUser) {
+    return this.commitReport.bounds(user.tenantId);
+  }
+
+  /**
+   * The commit check-in report as an Excel file (ADR-0009, 2026-12-02
+   * amendment): the digest's own per-day list for each weekday from `from` to
+   * `to`, admins only, every download audit-logged by the service.
+   */
+  @Roles(Role.ADMIN)
+  @Get('commit-report')
+  async commitReportFile(
     @CurrentUser() user: AuthUser,
-    @Query() dto: WeeklyReportDto,
+    @Query() dto: CommitReportDto,
   ): Promise<StreamableFile> {
-    const file = await this.weeklyReport.build(
+    const file = await this.commitReport.build(
       user.tenantId,
       user.userId,
-      dto.weekStart,
+      dto.from,
+      dto.to,
     );
     return new StreamableFile(file.buffer, {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

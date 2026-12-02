@@ -4,7 +4,7 @@ import { MetricsModule } from '../../metrics/metrics.module';
 import { DigestAdminController } from './digest-admin.controller';
 import { NotificationSchedulerService } from './notification-scheduler.service';
 import { NotificationsService } from './notifications.service';
-import { WeeklyCommitReportService } from './weekly-commit-report.service';
+import { CommitReportService } from './commit-report.service';
 
 /** BC-15 Notifications & Action (native delivery). */
 @Module({
@@ -14,7 +14,7 @@ import { WeeklyCommitReportService } from './weekly-commit-report.service';
   providers: [
     NotificationsService,
     NotificationSchedulerService,
-    WeeklyCommitReportService,
+    CommitReportService,
   ],
   controllers: [DigestAdminController],
   exports: [NotificationsService],

@@ -6,7 +6,7 @@ import { commitKey } from '../../../common/github-repo-ref';
 import { CodeCommitPayload } from '../../../common/events/contracts';
 import { EventTypes } from '../../../common/events/event-types';
 import { newId } from '../../../common/id';
-import { istDayEnd, istDayStart } from '../../../common/time';
+import { istDateKey, istDayEnd, istDayStart } from '../../../common/time';
 import { SecretsService } from '../../../common/secrets/secrets.service';
 import { PrismaService } from '../../../database/prisma.service';
 import { ConnectionsService } from '../../../modules/connections/connections.service';
@@ -801,6 +801,61 @@ export class GithubAuditSyncService {
         .filter((o) => inclusion.get(o.organization) === 'collecting')
         .map((o) => o.organization),
     };
+  }
+
+  /**
+   * The earliest IST day the audit route can vouch for in every included
+   * organisation, or null when the route does not apply to any of them.
+   *
+   * `coverageForDay` asks only whether a sweep has run *since* a day ended,
+   * so a day from before an organisation was first swept passes it even
+   * though nothing collected that organisation's pushes then. A range report
+   * must not start earlier than this, or it names that organisation's
+   * developers for commits SprintIQ never saw. Per organisation the floor is
+   * the day its first successful ingest-mode full sweep started (its seeding
+   * pass when the full sweep is off); across organisations it is the latest.
+   * An organisation the route applies to with neither yet has a floor of
+   * `now`'s day: nothing it covers can be vouched for.
+   */
+  async coverageFloor(
+    tenantId: string,
+    cfg: GithubAuditConfig = readGithubAuditConfig(),
+    now: Date = new Date(),
+  ): Promise<string | null> {
+    if (cfg.mode !== 'ingest') return null;
+    const orgs = await loadGithubOrgs(this.prisma, { tenantId });
+    const inclusion = await this.inclusionOf(tenantId, orgs, cfg);
+    let floor: string | null = null;
+    for (const org of orgs) {
+      if (inclusion.get(org.organization) !== 'included') continue;
+      if (typeof org.secretRefs.auditLogTokenRef !== 'string') continue;
+      let since: Date | null | undefined;
+      if (cfg.fullSweepMinutes > 0) {
+        const first = await this.prisma.githubAuditRun.findFirst({
+          where: {
+            tenantId,
+            organization: org.organization,
+            trigger: 'full_sweep',
+            status: 'success',
+            mode: 'ingest',
+          },
+          orderBy: { startedAt: 'asc' },
+          select: { startedAt: true },
+        });
+        since = first?.startedAt;
+      } else {
+        const checkpoint = await this.prisma.githubAuditCheckpoint.findUnique({
+          where: {
+            tenantId_organization: { tenantId, organization: org.organization },
+          },
+          select: { seededAt: true },
+        });
+        since = checkpoint?.seededAt;
+      }
+      const day = istDateKey(since ?? now);
+      if (floor === null || day > floor) floor = day;
+    }
+    return floor;
   }
 
   /** Whether each of the tenant's organisations is in the digest yet (ADR-0013). */

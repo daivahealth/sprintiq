@@ -4,7 +4,7 @@ import {
   DigestAdminController,
   ListDigestRunsDto,
   RunDigestDto,
-  WeeklyReportDto,
+  CommitReportDto,
 } from './digest-admin.controller';
 
 describe('DigestAdminController', () => {
@@ -107,7 +107,7 @@ describe('RunDigestDto.day validation', () => {
   });
 });
 
-describe('weekly report', () => {
+describe('commit report', () => {
   const admin = {
     userId: 'user_1',
     tenantId: 'tenant_a',
@@ -116,46 +116,63 @@ describe('weekly report', () => {
   };
 
   it("builds the caller's tenant's report, attributed to them, as an xlsx attachment", async () => {
-    const weeklyReport = {
+    const commitReport = {
       build: jest.fn().mockResolvedValue({
-        filename: 'weekly-commit-report-2026-11-23.xlsx',
+        filename: 'commit-report-2026-11-17_to_2026-11-27.xlsx',
         buffer: Buffer.from('xlsx'),
       }),
     };
     const controller = new DigestAdminController(
       {} as never,
-      weeklyReport as never,
+      commitReport as never,
     );
 
-    const file = await controller.weekly(admin, { weekStart: '2026-11-23' });
+    const file = await controller.commitReportFile(admin, {
+      from: '2026-11-17',
+      to: '2026-11-27',
+    });
 
-    expect(weeklyReport.build).toHaveBeenCalledWith(
+    expect(commitReport.build).toHaveBeenCalledWith(
       'tenant_a',
       'user_1',
-      '2026-11-23',
+      '2026-11-17',
+      '2026-11-27',
     );
     const headers = file.getHeaders();
     expect(headers.type).toBe(
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     );
     expect(headers.disposition).toBe(
-      'attachment; filename="weekly-commit-report-2026-11-23.xlsx"',
+      'attachment; filename="commit-report-2026-11-17_to_2026-11-27.xlsx"',
     );
   });
 
-  function weekErrors(weekStart: unknown) {
-    return validateSync(plainToInstance(WeeklyReportDto, { weekStart }));
-  }
-
-  it('accepts a Monday or no week at all', () => {
-    expect(weekErrors('2026-11-23')).toHaveLength(0);
-    expect(weekErrors(undefined)).toHaveLength(0);
+  it("returns the caller's tenant's bounds", async () => {
+    const commitReport = {
+      bounds: jest.fn().mockResolvedValue({ earliestDay: '2026-11-17' }),
+    };
+    const controller = new DigestAdminController(
+      {} as never,
+      commitReport as never,
+    );
+    await controller.commitReportBounds(admin);
+    expect(commitReport.bounds).toHaveBeenCalledWith('tenant_a');
   });
 
-  it.each(['2026-11-24', '2026-11-29', '2026-02-30', 'last-week'])(
-    'rejects weekStart %s',
-    (weekStart) => {
-      expect(weekErrors(weekStart)).toHaveLength(1);
-    },
-  );
+  function windowErrors(from: unknown, to: unknown) {
+    return validateSync(plainToInstance(CommitReportDto, { from, to }));
+  }
+
+  it('accepts two real dates', () => {
+    expect(windowErrors('2026-11-17', '2026-11-27')).toHaveLength(0);
+  });
+
+  it.each([
+    [undefined, '2026-11-27'],
+    ['2026-11-17', undefined],
+    ['2026-02-30', '2026-03-02'],
+    ['last-week', '2026-11-27'],
+  ])('rejects from=%s to=%s', (from, to) => {
+    expect(windowErrors(from, to)).toHaveLength(1);
+  });
 });

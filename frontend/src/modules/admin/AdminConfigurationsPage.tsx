@@ -1,7 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { DeveloperIdentitiesPanel } from './DeveloperIdentitiesPanel';
 import { GithubOrganizationsPanel } from './GithubOrganizationsPanel';
-import { WeeklyCommitReportPanel } from './WeeklyCommitReportPanel';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../../lib/api/client';
 import type {
@@ -637,10 +636,6 @@ export function AdminConfigurationsPage() {
             ) : null}
 
             {selected.namespace === 'github' ? <GithubOrganizationsPanel /> : null}
-
-            {selected.namespace === 'notifications' ? (
-              <WeeklyCommitReportPanel />
-            ) : null}
 
             {selected.namespace === 'jira' ? (
               <div className="rounded-md border border-border bg-surface-sunken p-3">

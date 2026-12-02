@@ -5,13 +5,13 @@ import type {
   NamedDeveloper,
 } from '../../metrics/no-commit-detection.service';
 import {
-  buildWeeklyGrid,
+  buildCommitGrid,
+  commitReportFilename,
   dayHeading,
-  isMonday,
-  lastCompletedWeekStart,
-  renderWeeklyWorkbook,
-  weekdayKeys,
-} from './weekly-commit-report';
+  renderCommitWorkbook,
+  weekdaysBetween,
+  windowLength,
+} from './commit-report';
 
 const asha: NamedDeveloper = { developer: 'gh:asha', displayName: 'Asha' };
 const bilal: NamedDeveloper = { developer: 'gh:bilal', displayName: 'Bilal' };
@@ -41,66 +41,48 @@ function detection(
   };
 }
 
-describe('week helpers', () => {
-  it('lists Mon–Fri from a Monday', () => {
-    expect(weekdayKeys('2026-11-23')).toEqual([
+describe('window helpers', () => {
+  it('lists the weekdays in a window and leaves weekends out', () => {
+    // Fri 20 Nov to Tue 24 Nov: Sat 21 and Sun 22 are not reported.
+    expect(weekdaysBetween('2026-11-20', '2026-11-24')).toEqual([
+      '2026-11-20',
       '2026-11-23',
       '2026-11-24',
-      '2026-11-25',
-      '2026-11-26',
-      '2026-11-27',
     ]);
   });
 
   it('crosses a month boundary', () => {
-    expect(weekdayKeys('2026-11-30')).toEqual([
+    expect(weekdaysBetween('2026-11-30', '2026-12-01')).toEqual([
       '2026-11-30',
       '2026-12-01',
-      '2026-12-02',
-      '2026-12-03',
-      '2026-12-04',
     ]);
   });
 
-  it.each([
-    ['2026-12-02', '2026-11-23'], // Wednesday: this week is unfinished
-    ['2026-11-30', '2026-11-23'], // Monday
-    ['2026-11-27', '2026-11-16'], // Friday itself has not finished
-    ['2026-11-28', '2026-11-23'], // Saturday: the week just ended
-    ['2026-11-29', '2026-11-23'], // Sunday
-  ])('on %s the last finished week starts %s', (today, monday) => {
-    expect(lastCompletedWeekStart(today)).toBe(monday);
+  it('has no weekdays in a weekend', () => {
+    expect(weekdaysBetween('2026-11-28', '2026-11-29')).toEqual([]);
   });
 
-  it('knows a Monday', () => {
-    expect(isMonday('2026-11-23')).toBe(true);
-    expect(isMonday('2026-11-24')).toBe(false);
+  it('counts window length with both ends', () => {
+    expect(windowLength('2026-11-17', '2026-11-17')).toBe(1);
+    expect(windowLength('2026-11-17', '2026-12-17')).toBe(31);
   });
 
-  it('formats a day heading', () => {
+  it('formats headings and filenames', () => {
     expect(dayHeading('2026-11-23')).toBe('Mon 23 Nov');
+    expect(commitReportFilename('2026-11-17', '2026-11-27')).toBe(
+      'commit-report-2026-11-17_to_2026-11-27.xlsx',
+    );
   });
 });
 
-describe('buildWeeklyGrid', () => {
+describe('buildCommitGrid', () => {
   it('marks committed green, named red, and lists people A–Z', () => {
-    const grid = buildWeeklyGrid('2026-11-23', [
-      {
-        day: '2026-11-23',
-        detection: detection('2026-11-23', {
-          active: [chen, asha],
-          flagged: [bilal],
-        }),
-      },
-      {
-        day: '2026-11-24',
-        detection: detection('2026-11-24', {
-          active: [bilal],
-          flagged: [asha, chen],
-        }),
-      },
+    const grid = buildCommitGrid('2026-11-23', '2026-11-24', [
+      detection('2026-11-23', { active: [chen, asha], flagged: [bilal] }),
+      detection('2026-11-24', { active: [bilal], flagged: [asha, chen] }),
     ]);
 
+    expect(grid.days.map((d) => d.day)).toEqual(['2026-11-23', '2026-11-24']);
     expect(grid.rows.map((r) => r.displayName)).toEqual([
       'Asha',
       'Bilal',
@@ -116,28 +98,14 @@ describe('buildWeeklyGrid', () => {
   });
 
   it('greys a withheld day for everyone, never red', () => {
-    const grid = buildWeeklyGrid('2026-11-23', [
-      {
-        day: '2026-11-23',
-        detection: detection('2026-11-23', {
-          active: [asha],
-          flagged: [bilal],
-        }),
-      },
-      {
-        day: '2026-11-24',
-        // Gate 4: flagged already emptied, active survives.
-        detection: detection(
-          '2026-11-24',
-          { active: [asha] },
-          {
-            withhold: {
-              outcome: 'withheld_implausible',
-              detail: 'holiday?',
-            },
-          },
-        ),
-      },
+    const grid = buildCommitGrid('2026-11-23', '2026-11-24', [
+      detection('2026-11-23', { active: [asha], flagged: [bilal] }),
+      // Gate 4: flagged already emptied, active survives.
+      detection(
+        '2026-11-24',
+        { active: [asha] },
+        { withhold: { outcome: 'withheld_implausible', detail: 'holiday?' } },
+      ),
     ]);
 
     expect(grid.rows.find((r) => r.displayName === 'Bilal')?.cells).toEqual([
@@ -154,29 +122,20 @@ describe('buildWeeklyGrid', () => {
     });
   });
 
-  it('greys unfinished days and incomplete data', () => {
-    const grid = buildWeeklyGrid('2026-11-30', [
-      {
-        day: '2026-11-30',
-        detection: detection('2026-11-30', { incomplete: [asha] }),
-      },
-      { day: '2026-12-01', detection: null },
+  it('greys incomplete data', () => {
+    const grid = buildCommitGrid('2026-11-30', '2026-11-30', [
+      detection('2026-11-30', { incomplete: [asha] }),
     ]);
-
-    expect(grid.rows[0].cells).toEqual(['incomplete', 'not_yet']);
-    expect(grid.days[1].status).toBe('pending');
+    expect(grid.rows[0].cells).toEqual(['incomplete']);
   });
 
   it('never lists unresolved or suppressed people, and counts unresolved per day', () => {
-    const grid = buildWeeklyGrid('2026-11-23', [
-      {
-        day: '2026-11-23',
-        detection: detection('2026-11-23', {
-          active: [asha],
-          suppressed: [bilal],
-          unresolved: [{ developer: 'gh:ghost', addedAs: 'ghost' }],
-        }),
-      },
+    const grid = buildCommitGrid('2026-11-23', '2026-11-23', [
+      detection('2026-11-23', {
+        active: [asha],
+        suppressed: [bilal],
+        unresolved: [{ developer: 'gh:ghost', addedAs: 'ghost' }],
+      }),
     ]);
 
     expect(grid.rows.map((r) => r.developer)).toEqual(['gh:asha']);
@@ -184,32 +143,26 @@ describe('buildWeeklyGrid', () => {
   });
 
   it('marks someone missing from one day as not evaluated, not red', () => {
-    const grid = buildWeeklyGrid('2026-11-23', [
-      {
-        day: '2026-11-23',
-        detection: detection('2026-11-23', { active: [asha] }),
-      },
-      { day: '2026-11-24', detection: detection('2026-11-24', { active: [] }) },
+    const grid = buildCommitGrid('2026-11-23', '2026-11-24', [
+      detection('2026-11-23', { active: [asha] }),
+      detection('2026-11-24', { active: [] }),
     ]);
-
     expect(grid.rows[0].cells).toEqual(['committed', 'not_evaluated']);
   });
 });
 
-describe('renderWeeklyWorkbook', () => {
-  it('writes a readable sheet with the rule, the grid and coloured cells', async () => {
-    const grid = buildWeeklyGrid('2026-11-23', [
-      {
-        day: '2026-11-23',
-        detection: detection(
-          '2026-11-23',
-          { active: [asha], flagged: [bilal] },
-          { unattributedCommits: 2 },
-        ),
-      },
+describe('renderCommitWorkbook', () => {
+  it('writes the window, the weekday count, the rule, the grid and coloured cells', async () => {
+    const grid = buildCommitGrid('2026-11-20', '2026-11-23', [
+      detection('2026-11-20', { active: [asha], flagged: [bilal] }),
+      detection(
+        '2026-11-23',
+        { active: [asha, bilal] },
+        { unattributedCommits: 2 },
+      ),
     ]);
 
-    const buffer = await renderWeeklyWorkbook(
+    const buffer = await renderCommitWorkbook(
       grid,
       new Date('2026-11-30T04:00:00.000Z'),
     );
@@ -222,11 +175,15 @@ describe('renderWeeklyWorkbook', () => {
       text.push((row.values as unknown[]).slice(1).map((v) => String(v ?? '')));
     });
 
+    expect(text[0][0]).toBe('Commit check-in — Fri 20 Nov to Mon 23 Nov (IST)');
+    expect(text[1][0]).toBe(
+      '2 weekdays in this window; weekends are not included.',
+    );
     expect(text.some((r) => r[0] === `Rule: ${DIGEST_RULE_TEXT}`)).toBe(true);
     const header = text.findIndex((r) => r[0] === 'Developer');
-    expect(text[header]).toEqual(['Developer', 'Mon 23 Nov']);
-    expect(text[header + 1]).toEqual(['Asha', 'Committed']);
-    expect(text[header + 2]).toEqual(['Bilal', 'No commit']);
+    expect(text[header]).toEqual(['Developer', 'Fri 20 Nov', 'Mon 23 Nov']);
+    expect(text[header + 1]).toEqual(['Asha', 'Committed', 'Committed']);
+    expect(text[header + 2]).toEqual(['Bilal', 'No commit', 'Committed']);
     expect(
       text.some((r) => r[1]?.includes('2 commits could not be attributed')),
     ).toBe(true);

@@ -5,6 +5,7 @@ import type { TrackedDeveloper } from '../../lib/api/types';
 import { SearchSelect } from '../../components/search-select';
 import { Badge, Button, Card, Spinner } from '../../components/ui';
 import { useDeveloperCatalog } from '../dashboards/useInsights';
+import { CommitReportPanel } from './CommitReportPanel';
 import { DigestRunsPanel } from './DigestRunsPanel';
 import { NotificationTestPanel } from './NotificationTestPanel';
 import { resolutionBadge, sortByDisplayName } from './tracked-developers-logic';
@@ -218,6 +219,7 @@ export function TrackedDevelopersPage() {
 
       <NotificationTestPanel />
       <DigestRunsPanel />
+      <CommitReportPanel />
     </section>
   );
 }

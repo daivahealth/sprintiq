@@ -72,21 +72,26 @@ Why the edges fall where they do:
 
 The digest and its admin-only Watchlist view cover every *included* GitHub organisation of the tenant ([ADR-0013](0013-multiple-github-organisations.md)), decided by the product owner on 2026-11-16. A tracked developer counts as active with a qualifying commit in any included organisation. The rule (`activeDeveloperSet`, `DIGEST_RULE_TEXT`), suppressions, alphabetical order, withhold gates, run records and audit are unchanged; the card's lead-in names every included organisation; the gate requires every included organisation to be covered; the Watchlist adds a scope line when more than one organisation is included. A newly added organisation joins once its first seeding and full sweep complete.
 
-## Amendment, 2026-12-02 — a weekly Excel report of the same list, admins only
+## Amendment, 2026-12-02 — an Excel report of the same list over a chosen window, admins only
 
-**Decision (2026-12-02, requested by Rohan R Venugopal; pending product-owner sign-off):** the list this ADR permits may also be downloaded as a weekly Excel report from the Configurations → Notifications section, **by admins only**. The sheet lists the tracked developers down the side and the five weekdays of one Mon–Fri week across the top. A cell is green when the person committed that day and red when the digest would have named them. The ask was one place to see a whole week, instead of five separate cards.
+**Decision (2026-12-02, requested by Rohan R Venugopal; pending product-owner sign-off):** the list this ADR permits may also be downloaded as an Excel report, **by admins only**, from Engineering Activity → Developers with No GH-Recorded Activity. The admin picks a From and a To date. The sheet lists the tracked developers down the side and every weekday in that window across the top (weekends are left out). A cell is green when the person committed that day and red when the digest would have named them. The ask was one place to see a stretch of days, instead of one card per day.
 
 It is a new surface for the same list, not a new list, and it inherits this ADR's conditions:
 
 1. **The rule ships with the list.** The sheet opens with `DIGEST_RULE_TEXT`, the same constant the Watchlist displays.
-2. **Same detection, same suppressions.** Each finished weekday is computed by `NoCommitDetectionService.detect`, so a red cell is exactly a name that day's digest would carry. A day the digest would withhold (any withhold gate, including the implausible-share gate that covers holidays) is grey for everyone, never red. A person whose data is incomplete is grey. Unresolved, bot, anonymized and admin-excluded accounts are never rows. Days that have not finished in IST are grey and are not evaluated. Unresolved-roster and unattributed-commit counts are disclosed per day in the sheet's notes.
-3. **Every download is recorded.** `GET /admin/notifications/no-commit-digest/weekly-report` is `@Roles(Role.ADMIN)`, writes no run row and posts nothing, and writes an `AuditLog` row (`notification.weekly_commit_report.download`, naming the admin) **before** the file is produced. If the audit write fails, no file is returned.
+2. **Same detection, same suppressions.** Each weekday is computed by `NoCommitDetectionService.detect`, so a red cell is exactly a name that day's digest would carry. A day the digest would withhold (any withhold gate, including the implausible-share gate that covers holidays) is grey for everyone, never red. A person whose data is incomplete is grey. Unresolved, bot, anonymized and admin-excluded accounts are never rows. Unresolved-roster and unattributed-commit counts are disclosed per day in the sheet's notes.
+3. **Every download is recorded.** `GET /admin/notifications/no-commit-digest/commit-report` is `@Roles(Role.ADMIN)`, writes no run row and posts nothing, and writes an `AuditLog` row (`notification.commit_report.download`, naming the admin and the window) **before** the file is produced. If the audit write fails, no file is returned.
+
+Two limits are part of the decision:
+
+- **No earlier than the audit route can vouch for.** The digest's audit-coverage gate asks only whether a full branch sweep has run *since* a day ended, so a day from before an organisation was connected would pass it and mark that organisation's developers red for commits SprintIQ never collected. The window therefore cannot start before the latest included organisation's first successful full sweep (`GithubAuditSyncService.coverageFloor`). On the reference tenant that is 17 November 2026, when NHWebsite joined athmahealth. The window must also end on a finished day.
+- **At most 31 days per file**, since every weekday is a full detection.
 
 Rows are alphabetical. There is no totals column and no per-person count, so the sheet cannot be sorted into a ranking by what it contains.
 
-**The cost, stated plainly.** A file leaves the app. Once downloaded it can be forwarded without the audit trail following it, and a week of red cells reads more like a record about a person than a single morning's prompt to check in. The mitigations are the admin-only route, the audited download, and the rule printed in the file itself. The §Consequences caveat applies in full: "no qualifying commit" is not "did no work".
+**The cost, stated plainly.** A file leaves the app. Once downloaded it can be forwarded without the audit trail following it, and a month of red cells reads more like a record about a person than a single morning's prompt to check in. The mitigations are the admin-only route, the audited download, the 31-day cap, and the rule printed in the file itself. The §Consequences caveat applies in full: "no qualifying commit" is not "did no work".
 
-Scope stays narrow. This amendment covers this one admin download of this one list. Scheduling it, emailing it, posting it to a channel, showing it to another role, or adding totals or other per-person figures needs the decision taken again.
+Scope stays narrow. This amendment covers this one admin download of this one list. Scheduling it, emailing it, posting it to a channel, showing it to another role, lifting the cap, or adding totals or other per-person figures needs the decision taken again.
 
 ## Consequences
 
