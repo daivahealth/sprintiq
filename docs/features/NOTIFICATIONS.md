@@ -173,6 +173,21 @@ An unrecognised value (`DIGEST_CRON_ENABLED=flase`) fails `validateEnv` at boot 
 
 ---
 
+### 8.4 Weekly report (2026-12-02)
+
+`GET /admin/notifications/no-commit-digest/weekly-report?weekStart=` — admin-only. It is the "Weekly insights" button in Configurations → Notifications, decided as an [ADR-0009](../ADR/0009-attributed-commit-digest.md) amendment. It returns one Mon–Fri week as an Excel grid: tracked developers A–Z down the side, weekdays across the top. `WeeklyCommitReportService` (`backend/src/modules/notifications/weekly-commit-report.service.ts`) runs `detect()` for each weekday that has finished in IST, and the pure `buildWeeklyGrid` (`weekly-commit-report.ts`) maps each day's evaluation to a cell:
+
+| Cell | Colour | From |
+|---|---|---|
+| Committed | green | `evaluation.active` |
+| No commit | red | `evaluation.flagged`, the names that day's digest carries |
+| Data incomplete | grey | `evaluation.incomplete` |
+| Withheld | grey | any `withhold`; the whole day, for everyone |
+| Not evaluated | grey | not evaluated that day (unresolved or suppressed then) |
+| Not yet | grey | the day has not finished; `detect()` is not run |
+
+`evaluation.active` (added to `RosterEvaluation` for this report) is the evaluated, active people A–Z. The digest itself never sends it. Rows are everyone who was active, named or incomplete on at least one day. Unresolved and suppressed accounts are never rows. The sheet opens with `DIGEST_RULE_TEXT`, and its notes give each day's withhold reason, unresolved-roster count and unattributed-commit count. There is no totals column. Every download is audited (`notification.weekly_commit_report.download`) before the file is built, and nothing is posted or recorded as a run. Wire contract: [api/README.md §8.1](../api/README.md).
+
 ## 9. Change policy
 
 Any change to the active-set definition, the suppression predicates, a withhold gate's threshold or existence, the outcome vocabulary, whether the card shows the rule text, or the roster/run endpoints **must** update this document in the same session (Documentation-First per `CLAUDE.md`/`AGENTS.md`). Widening the active set beyond `developersWithSignal` must be made in the Overview board first (DASHBOARDS.md §4.4.1) and inherited here, per §2. Any change to who this feature notifies, or any new attributed individual-level notification, requires its own ADR under CLAUDE.md's ethics-first rule — it does not inherit ADR-0009.

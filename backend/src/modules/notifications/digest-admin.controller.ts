@@ -1,4 +1,11 @@
-import { Body, Controller, Get, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Post,
+  Query,
+  StreamableFile,
+} from '@nestjs/common';
 import { Type } from 'class-transformer';
 import {
   IsBoolean,
@@ -15,6 +22,8 @@ import { Role } from '../../common/auth/role.enum';
 import { Roles } from '../../common/auth/roles.decorator';
 import { AuthUser } from '../../common/tenancy/tenant-context.service';
 import { MAX_RUNS_LISTED, NotificationsService } from './notifications.service';
+import { isMonday } from './weekly-commit-report';
+import { WeeklyCommitReportService } from './weekly-commit-report.service';
 
 /**
  * Whether a `YYYY-MM-DD` string names a real calendar date, not merely a
@@ -69,6 +78,23 @@ function IsRealCalendarDateKey(validationOptions?: ValidationOptions) {
   };
 }
 
+/** class-validator decorator: the date key names a Monday. */
+function IsMondayKey(validationOptions?: ValidationOptions) {
+  return function (object: object, propertyName: string) {
+    registerDecorator({
+      name: 'isMondayKey',
+      target: object.constructor,
+      propertyName,
+      options: validationOptions,
+      validator: {
+        validate(value: unknown): boolean {
+          return typeof value === 'string' && isMonday(value);
+        },
+      },
+    });
+  };
+}
+
 export class RunDigestDto {
   /** IST day key. Defaults to the previous working day. */
   @IsOptional()
@@ -87,6 +113,19 @@ export class RunDigestDto {
   @IsOptional()
   @IsBoolean()
   force?: boolean;
+}
+
+export class WeeklyReportDto {
+  /** Monday (IST date key) of the week. Defaults to the last finished Mon–Fri week. */
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
+    message: 'weekStart must be an IST date key, YYYY-MM-DD',
+  })
+  @IsRealCalendarDateKey({
+    message: 'weekStart must be a real calendar date, YYYY-MM-DD',
+  })
+  @IsMondayKey({ message: 'weekStart must be a Monday' })
+  weekStart?: string;
 }
 
 export class ListDigestRunsDto {
@@ -121,7 +160,10 @@ export class ListDigestRunsDto {
  */
 @Controller('admin/notifications/no-commit-digest')
 export class DigestAdminController {
-  constructor(private readonly notifications: NotificationsService) {}
+  constructor(
+    private readonly notifications: NotificationsService,
+    private readonly weeklyReport: WeeklyCommitReportService,
+  ) {}
 
   @Roles(Role.ADMIN)
   @Post('run')
@@ -145,5 +187,27 @@ export class DigestAdminController {
     return {
       runs: await this.notifications.listRuns(user.tenantId, dto.limit ?? 10),
     };
+  }
+
+  /**
+   * The weekly commit report as an Excel file (ADR-0009, 2026-12-02
+   * amendment): the digest's own per-day list for one Mon–Fri week, admins
+   * only, every download audit-logged by the service.
+   */
+  @Roles(Role.ADMIN)
+  @Get('weekly-report')
+  async weekly(
+    @CurrentUser() user: AuthUser,
+    @Query() dto: WeeklyReportDto,
+  ): Promise<StreamableFile> {
+    const file = await this.weeklyReport.build(
+      user.tenantId,
+      user.userId,
+      dto.weekStart,
+    );
+    return new StreamableFile(file.buffer, {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      disposition: `attachment; filename="${file.filename}"`,
+    });
   }
 }

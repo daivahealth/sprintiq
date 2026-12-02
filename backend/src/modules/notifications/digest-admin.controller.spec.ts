@@ -4,6 +4,7 @@ import {
   DigestAdminController,
   ListDigestRunsDto,
   RunDigestDto,
+  WeeklyReportDto,
 } from './digest-admin.controller';
 
 describe('DigestAdminController', () => {
@@ -18,7 +19,10 @@ describe('DigestAdminController', () => {
     const notifications = {
       runNoCommitDigest: jest.fn().mockResolvedValue({}),
     };
-    const controller = new DigestAdminController(notifications as never);
+    const controller = new DigestAdminController(
+      notifications as never,
+      {} as never,
+    );
 
     await controller.run(admin, { dryRun: true });
 
@@ -31,7 +35,10 @@ describe('DigestAdminController', () => {
 
   it("lists runs for the caller's tenant only, ten by default", async () => {
     const notifications = { listRuns: jest.fn().mockResolvedValue([]) };
-    const controller = new DigestAdminController(notifications as never);
+    const controller = new DigestAdminController(
+      notifications as never,
+      {} as never,
+    );
 
     await expect(controller.runs(admin, {})).resolves.toEqual({ runs: [] });
     expect(notifications.listRuns).toHaveBeenCalledWith('tenant_a', 10);
@@ -98,4 +105,57 @@ describe('RunDigestDto.day validation', () => {
       }),
     );
   });
+});
+
+describe('weekly report', () => {
+  const admin = {
+    userId: 'user_1',
+    tenantId: 'tenant_a',
+    email: 'a@example.com',
+    roles: ['admin'],
+  };
+
+  it("builds the caller's tenant's report, attributed to them, as an xlsx attachment", async () => {
+    const weeklyReport = {
+      build: jest.fn().mockResolvedValue({
+        filename: 'weekly-commit-report-2026-11-23.xlsx',
+        buffer: Buffer.from('xlsx'),
+      }),
+    };
+    const controller = new DigestAdminController(
+      {} as never,
+      weeklyReport as never,
+    );
+
+    const file = await controller.weekly(admin, { weekStart: '2026-11-23' });
+
+    expect(weeklyReport.build).toHaveBeenCalledWith(
+      'tenant_a',
+      'user_1',
+      '2026-11-23',
+    );
+    const headers = file.getHeaders();
+    expect(headers.type).toBe(
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    expect(headers.disposition).toBe(
+      'attachment; filename="weekly-commit-report-2026-11-23.xlsx"',
+    );
+  });
+
+  function weekErrors(weekStart: unknown) {
+    return validateSync(plainToInstance(WeeklyReportDto, { weekStart }));
+  }
+
+  it('accepts a Monday or no week at all', () => {
+    expect(weekErrors('2026-11-23')).toHaveLength(0);
+    expect(weekErrors(undefined)).toHaveLength(0);
+  });
+
+  it.each(['2026-11-24', '2026-11-29', '2026-02-30', 'last-week'])(
+    'rejects weekStart %s',
+    (weekStart) => {
+      expect(weekErrors(weekStart)).toHaveLength(1);
+    },
+  );
 });

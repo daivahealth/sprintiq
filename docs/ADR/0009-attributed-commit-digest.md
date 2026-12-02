@@ -1,6 +1,6 @@
 # ADR-0009: Attributed daily commit digest to Microsoft Teams
 
-- **Status:** Accepted — implemented 2026-09-18; amended 2026-10-19, 2026-11-03, 2026-11-04 and 2026-11-16
+- **Status:** Accepted — implemented 2026-09-18; amended 2026-10-19, 2026-11-03, 2026-11-04, 2026-11-16 and 2026-12-02
 - **Date:** 2026-09-18
 - **Deciders:** Product owner
 - **Related:** [CLAUDE.md](../../CLAUDE.md) ("Metrics are ethics-first"), [features/NOTIFICATIONS.md](../features/NOTIFICATIONS.md), [api/README.md §8](../api/README.md), [security/AUTH-AND-RBAC.md §5](../security/AUTH-AND-RBAC.md), [METRICS.md `sprint_productivity_grade`](../features/METRICS.md) (the first, and until now only, exception to this rule)
@@ -71,6 +71,22 @@ Why the edges fall where they do:
 ## Amendment, 2026-11-16 — every included GitHub organisation
 
 The digest and its admin-only Watchlist view cover every *included* GitHub organisation of the tenant ([ADR-0013](0013-multiple-github-organisations.md)), decided by the product owner on 2026-11-16. A tracked developer counts as active with a qualifying commit in any included organisation. The rule (`activeDeveloperSet`, `DIGEST_RULE_TEXT`), suppressions, alphabetical order, withhold gates, run records and audit are unchanged; the card's lead-in names every included organisation; the gate requires every included organisation to be covered; the Watchlist adds a scope line when more than one organisation is included. A newly added organisation joins once its first seeding and full sweep complete.
+
+## Amendment, 2026-12-02 — a weekly Excel report of the same list, admins only
+
+**Decision (2026-12-02, requested by Rohan R Venugopal; pending product-owner sign-off):** the list this ADR permits may also be downloaded as a weekly Excel report from the Configurations → Notifications section, **by admins only**. The sheet lists the tracked developers down the side and the five weekdays of one Mon–Fri week across the top. A cell is green when the person committed that day and red when the digest would have named them. The ask was one place to see a whole week, instead of five separate cards.
+
+It is a new surface for the same list, not a new list, and it inherits this ADR's conditions:
+
+1. **The rule ships with the list.** The sheet opens with `DIGEST_RULE_TEXT`, the same constant the Watchlist displays.
+2. **Same detection, same suppressions.** Each finished weekday is computed by `NoCommitDetectionService.detect`, so a red cell is exactly a name that day's digest would carry. A day the digest would withhold (any withhold gate, including the implausible-share gate that covers holidays) is grey for everyone, never red. A person whose data is incomplete is grey. Unresolved, bot, anonymized and admin-excluded accounts are never rows. Days that have not finished in IST are grey and are not evaluated. Unresolved-roster and unattributed-commit counts are disclosed per day in the sheet's notes.
+3. **Every download is recorded.** `GET /admin/notifications/no-commit-digest/weekly-report` is `@Roles(Role.ADMIN)`, writes no run row and posts nothing, and writes an `AuditLog` row (`notification.weekly_commit_report.download`, naming the admin) **before** the file is produced. If the audit write fails, no file is returned.
+
+Rows are alphabetical. There is no totals column and no per-person count, so the sheet cannot be sorted into a ranking by what it contains.
+
+**The cost, stated plainly.** A file leaves the app. Once downloaded it can be forwarded without the audit trail following it, and a week of red cells reads more like a record about a person than a single morning's prompt to check in. The mitigations are the admin-only route, the audited download, and the rule printed in the file itself. The §Consequences caveat applies in full: "no qualifying commit" is not "did no work".
+
+Scope stays narrow. This amendment covers this one admin download of this one list. Scheduling it, emailing it, posting it to a channel, showing it to another role, or adding totals or other per-person figures needs the decision taken again.
 
 ## Consequences
 

@@ -125,6 +125,12 @@ export interface RosterEvaluation {
   incomplete: NamedDeveloper[];
   /** Bots, anonymized accounts, and people an admin has excluded. */
   suppressed: NamedDeveloper[];
+  /**
+   * Evaluated and active on the day. Alphabetical. The digest never sends
+   * this; the admin-only weekly report reads it so a green cell can carry a
+   * name (ADR-0009, 2026-12-02 amendment).
+   */
+  active: NamedDeveloper[];
 }
 
 export interface EvaluateRosterInput {
@@ -154,6 +160,7 @@ export function evaluateRoster(input: EvaluateRosterInput): RosterEvaluation {
   const unresolved: { developer: string; addedAs: string }[] = [];
   const incomplete: NamedDeveloper[] = [];
   const suppressed: NamedDeveloper[] = [];
+  const active: NamedDeveloper[] = [];
 
   for (const entry of input.roster) {
     const developer = entry.canonicalDeveloperId;
@@ -175,6 +182,7 @@ export function evaluateRoster(input: EvaluateRosterInput): RosterEvaluation {
       continue;
     }
     if (input.activeSet.has(developer)) {
+      active.push(named);
       continue;
     }
     if (input.incompleteSet.has(developer)) {
@@ -190,8 +198,9 @@ export function evaluateRoster(input: EvaluateRosterInput): RosterEvaluation {
   incomplete.sort((a, b) => a.displayName.localeCompare(b.displayName));
   unresolved.sort((a, b) => a.developer.localeCompare(b.developer));
   suppressed.sort((a, b) => a.displayName.localeCompare(b.displayName));
+  active.sort((a, b) => a.displayName.localeCompare(b.displayName));
 
-  return { flagged, unresolved, incomplete, suppressed };
+  return { flagged, unresolved, incomplete, suppressed, active };
 }
 
 /** Whether the flagged share is too high to be a finding about people. */
@@ -373,6 +382,7 @@ export class NoCommitDetectionService {
       unresolved: [],
       incomplete: [],
       suppressed: [],
+      active: [],
     };
 
     // Gate 0: no roster at all. Checked before every other gate, including

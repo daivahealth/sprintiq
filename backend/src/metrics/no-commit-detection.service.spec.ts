@@ -246,6 +246,7 @@ describe('NoCommitDetectionService audit-sync coverage gate', () => {
         unresolved: [],
         incomplete: [],
         suppressed: [],
+        active: [],
       },
       withhold: {
         outcome: 'withheld_stale_data',
@@ -436,6 +437,7 @@ describe('NoCommitDetectionService.previousDayView (admin Watchlist view)', () =
         unresolved: [],
         incomplete: [],
         suppressed: [],
+        active: [],
       },
       withhold: null,
       unattributedCommits: 0,
@@ -452,6 +454,7 @@ describe('NoCommitDetectionService.previousDayView (admin Watchlist view)', () =
           unresolved: [{ developer: 'x', addedAs: 'x' }],
           incomplete: [bob],
           suppressed: [],
+          active: [],
         },
       },
       null,
@@ -486,6 +489,7 @@ describe('NoCommitDetectionService.previousDayView (admin Watchlist view)', () =
           unresolved: [],
           incomplete: [],
           suppressed: [],
+          active: [],
         },
         withhold: {
           outcome: 'withheld_stale_data',
@@ -518,6 +522,7 @@ describe('NoCommitDetectionService.previousDayView (admin Watchlist view)', () =
           unresolved: [],
           incomplete: [],
           suppressed: [],
+          active: [],
         },
       },
       {
