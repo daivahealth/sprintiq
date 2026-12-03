@@ -5,7 +5,8 @@ import { cn } from '../../../lib/utils';
 
 /**
  * Shell for Sprint Health's subpages (DASHBOARDS.md §4.1): the Board, and —
- * for admins only — Efforts (ADR-0014).
+ * for admins only — Efforts (ADR-0014) and People, the list Efforts shows
+ * (2026-12-02).
  *
  * The Board stays at `/sprint-health` itself (the index route), not behind a
  * redirect: Velocity deep-links `/sprint-health?projects=…&sprint=…`, and an
@@ -27,6 +28,13 @@ const TABS = [
     end: false,
     label: 'Efforts',
     title: 'Jira hours logged per day. Admins only.',
+    adminOnly: true,
+  },
+  {
+    to: '/sprint-health/people',
+    end: false,
+    label: 'People',
+    title: 'Sprint Health’s own list of people — who Efforts shows. Admins only.',
     adminOnly: true,
   },
 ];

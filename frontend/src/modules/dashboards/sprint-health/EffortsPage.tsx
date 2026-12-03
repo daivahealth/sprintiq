@@ -1,5 +1,6 @@
 import { CalendarDays } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import {
   Button,
   Card,
@@ -17,7 +18,8 @@ import {
   type EffortsView,
 } from '../useInsights';
 import { ErrorCard, LoadingCard, SprintPicker } from '../widgets';
-import { effortsDisclosures, formatLogged } from './efforts-format';
+import { effortsDisclosures, formatLogged, matchLabel } from './efforts-format';
+import { ListPager, ListSearch, usePagedList } from './ListPager';
 import { checkInPages } from './pager';
 import { DevName, Panel, SectionTitle } from './parts';
 import { formatDateRange, MOCKUP_HEAD } from './presentation';
@@ -25,10 +27,11 @@ import { formatDateRange, MOCKUP_HEAD } from './presentation';
 /**
  * Sprint Health → Efforts (DASHBOARDS.md §4.1.5, ADR-0014). Admin only.
  *
- * Daily Jira check-ins for the first ten tracked developers, A–Z: hours logged
- * (worklogs, by the day the work was started). Expected to change — the
- * backend owns every rule (who appears, in what order, what is disclosed), so
- * this page only lays the figures out and states the rule.
+ * Daily Jira check-ins for everyone on Sprint Health's own people list (the
+ * People tab), A–Z: hours logged (worklogs, by the day the work was started).
+ * Amended 2026-12-02 — it was the first ten tracked developers. Expected to
+ * change — the backend owns every rule (who appears, in what order, what is
+ * disclosed), so this page only lays the figures out and states the rule.
  *
  * No project filter (2026-11-24): the people are a fixed list, independent of
  * any project, so their hours are read across the whole sprint. The picker
@@ -64,7 +67,9 @@ export function SprintHealthEffortsPage() {
           selected={sprint}
           onChange={(externalId) => setScope({ sprint: externalId })}
           labelOf={(s) => s.name}
-          placeholder={sprints.isLoading ? 'Loading sprints…' : 'No ongoing sprint'}
+          placeholder={
+            sprints.isLoading ? 'Loading sprints…' : 'No ongoing sprint'
+          }
         />
         <FreshnessNote />
       </FilterBar>
@@ -92,7 +97,9 @@ export function SprintHealthEffortsPage() {
  */
 function EffortsGrid({ sprint }: { sprint: string }) {
   const [page, setPage] = useState<number | null>(null);
-  const [bounds, setBounds] = useState<{ from: string; to: string } | null>(null);
+  const [bounds, setBounds] = useState<{ from: string; to: string } | null>(
+    null,
+  );
   const [trackedSprint, setTrackedSprint] = useState(sprint);
   if (sprint !== trackedSprint) {
     setTrackedSprint(sprint);
@@ -135,7 +142,7 @@ function EffortsGrid({ sprint }: { sprint: string }) {
     <section>
       <SectionTitle
         title="Daily efforts"
-        echo="Hours logged in Jira, per developer, per day"
+        echo="Hours logged in Jira, per person on Sprint Health’s list, per day"
       />
 
       <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
@@ -171,7 +178,9 @@ function EffortsGrid({ sprint }: { sprint: string }) {
               size="sm"
               aria-label="Next week"
               disabled={activePage >= pages.length - 1}
-              onClick={() => setPage(Math.min(pages.length - 1, activePage + 1))}
+              onClick={() =>
+                setPage(Math.min(pages.length - 1, activePage + 1))
+              }
             >
               Next ›
             </Button>
@@ -181,64 +190,86 @@ function EffortsGrid({ sprint }: { sprint: string }) {
 
       {query.isLoading && <LoadingCard />}
       {query.isError && <ErrorCard error={query.error} />}
-      {d && <EffortsPanel view={d} />}
+      {d && <EffortsPanel view={d} resetKey={sprint} />}
     </section>
   );
 }
 
-function EffortsPanel({ view }: { view: EffortsView }) {
+/**
+ * Ten people at a time, searchable by name — the Board's list paging
+ * (`usePagedList`). The page and the search are kept across Prev/Next weeks
+ * (same people, another week) and reset only when the sprint changes.
+ */
+function EffortsPanel({
+  view,
+  resetKey,
+}: {
+  view: EffortsView;
+  resetKey: string;
+}) {
   const notes = effortsDisclosures(view);
+  const { search } = useLocation();
+  const paged = usePagedList(view.rows, resetKey, (r) => r.displayName);
   return (
     <Panel>
-      {view.roster.tracked === 0 ? (
+      {view.roster.listed === 0 ? (
         <p className="py-4 text-center text-sm text-fg-faint">
-          No tracked developers yet. Admins add them under Engineering Activity
-          → Developers with No GH-Recorded Activity.
+          No one is on Sprint Health’s people list yet.{' '}
+          <Link
+            to={{ pathname: '/sprint-health/people', search }}
+            className="text-brand-muted underline-offset-2 hover:underline"
+          >
+            Add people on the People tab
+          </Link>
+          .
         </p>
       ) : view.rows.length === 0 ? (
         <p className="py-4 text-center text-sm text-fg-faint">
-          None of the tracked developers can be shown — see the notes below.
+          No one on the list can be shown — see the notes below.
         </p>
       ) : (
-        // Wide content scrolls inside its own container — never the page.
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[720px] text-sm">
-            <thead>
-              <TableHeadRow className={MOCKUP_HEAD}>
-                <th className="py-2 pr-4">Developer</th>
-                {view.days.map((day) => (
-                  <th key={day} className="px-1 py-2 text-center">
-                    {formatDayHeader(day)}
-                  </th>
-                ))}
-              </TableHeadRow>
-            </thead>
-            <tbody>
-              {view.rows.map((row) => (
-                <TableBodyRow key={row.developer}>
-                  <td className="py-2 pr-4">
-                    <DevName name={row.displayName} />
-                  </td>
-                  {row.effortSeconds ? (
-                    view.days.map((day, i) => (
-                      <td key={day} className="px-1 py-2 text-center">
-                        <EffortCell seconds={row.effortSeconds![i]} />
-                      </td>
-                    ))
-                  ) : (
-                    <td
-                      colSpan={view.days.length}
-                      className="px-1 py-2 text-center text-xs text-fg-faint"
-                    >
-                      No Jira account linked — nothing can be shown for this
-                      developer.
+        <>
+          <ListSearch paged={paged} noun="people" className="mb-3 sm:ml-auto" />
+          {/* Wide content scrolls inside its own container — never the page. */}
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[720px] text-sm">
+              <thead>
+                <TableHeadRow className={MOCKUP_HEAD}>
+                  <th className="py-2 pr-4">Person</th>
+                  {view.days.map((day) => (
+                    <th key={day} className="px-1 py-2 text-center">
+                      {formatDayHeader(day)}
+                    </th>
+                  ))}
+                </TableHeadRow>
+              </thead>
+              <tbody>
+                {paged.items.map((row) => (
+                  <TableBodyRow key={row.id}>
+                    <td className="py-2 pr-4">
+                      <DevName name={row.displayName} />
                     </td>
-                  )}
-                </TableBodyRow>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                    {row.effortSeconds ? (
+                      view.days.map((day, i) => (
+                        <td key={day} className="px-1 py-2 text-center">
+                          <EffortCell seconds={row.effortSeconds![i]} />
+                        </td>
+                      ))
+                    ) : (
+                      <td
+                        colSpan={view.days.length}
+                        className="px-1 py-2 text-center text-xs text-fg-faint"
+                      >
+                        {matchLabel(row.status).gap}
+                      </td>
+                    )}
+                  </TableBodyRow>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <ListPager paged={paged} noun="people" />
+        </>
       )}
 
       {/* The rule ships with the figures (ADR-0014 condition 1). */}
@@ -276,6 +307,9 @@ function EffortCell({ seconds }: { seconds: number }) {
 /** IST date key → "Thu 14", same as the Check-ins grid header. */
 function formatDayHeader(dateKey: string): string {
   const d = new Date(`${dateKey}T00:00:00.000Z`);
-  const weekday = d.toLocaleDateString(undefined, { weekday: 'short', timeZone: 'UTC' });
+  const weekday = d.toLocaleDateString(undefined, {
+    weekday: 'short',
+    timeZone: 'UTC',
+  });
   return `${weekday} ${d.getUTCDate()}`;
 }

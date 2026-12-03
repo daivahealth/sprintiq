@@ -1,32 +1,31 @@
 import { istDateKey } from '../common/time';
-import {
-  isAnonymizedAccount,
-  isBotDeveloper,
-  jiraSourceKeyOf,
-} from '../correlation/developer-identity.util';
+import { jiraSourceKeyOf } from '../correlation/developer-identity.util';
+import { PersonMatchStatus, ResolvedPerson } from './sprint-health-people';
 
 /**
  * Sprint Health → Efforts (ADR-0014): daily Jira check-ins — hours logged —
- * for the first ten tracked developers, A–Z.
+ * for everyone on Sprint Health's own people list, A–Z (amended 2026-12-02;
+ * it was the first ten tracked developers).
  *
  * Pure, and kept apart from `SprintHealthDetailService` on purpose: the page is
  * expected to change, and the rules that make it acceptable at all (who may
  * appear, in what order, what is disclosed) should be testable without a
- * database and replaceable without touching the other panels.
+ * database and replaceable without touching the other panels. Who a list
+ * entry IS — which Jira accounts its hours come from — is decided by
+ * `resolveSprintHealthPeople` before this runs.
  */
 
-/** How many tracked developers the page shows (product decision 2026-11-23). */
-export const EFFORTS_ROSTER_LIMIT = 10;
-
 export interface EffortRow {
-  developer: string;
+  /** The list entry's id — stable across renames. */
+  id: string;
+  /** The name as it stands on the list. */
   displayName: string;
   /**
-   * Whether SprintIQ can connect this person to a Jira account at all. False
-   * rows carry a `null` series: "no Jira account linked" is a data gap, and a
-   * row of zeros would assert that they logged nothing.
+   * `matched`/`pinned` rows carry a series — zeros there are real zeros, the
+   * account is known. Every other status is a gap with a `null` series: a
+   * row of zeros would assert that someone logged nothing.
    */
-  jiraLinked: boolean;
+  status: PersonMatchStatus;
   /** Seconds logged per day, one entry per `EffortsView.days`. */
   effortSeconds: number[] | null;
 }
@@ -34,7 +33,7 @@ export interface EffortRow {
 export interface EffortsView {
   /** IST date keys, ascending. */
   days: string[];
-  /** A–Z by display name. Never ordered by any figure. */
+  /** A–Z by the name on the list. Never ordered by any figure. */
   rows: EffortRow[];
   /** Same meaning and unit as `CheckInsView.sprintFrom`/`sprintTo`. */
   sprintFrom: string | null;
@@ -42,28 +41,26 @@ export interface EffortsView {
   /** `EFFORTS_RULE_TEXT` — displayed with the figures (ADR-0014). */
   rule: string;
   roster: {
-    /** Active tracked developers. */
-    tracked: number;
+    /** Active entries on Sprint Health's people list. */
+    listed: number;
+    /** Rows on the page, gaps included. */
     shown: number;
-    /** Roster entries identity resolution does not know. Never named. */
-    unresolved: number;
-    /** Bots, anonymized accounts, admin exclusions, live Watchlist exclusions. */
+    /** Of the shown rows, those no Jira account could be settled for. */
+    gaps: number;
+    /** Bots, admin exclusions, live Watchlist exclusions. Never named. */
     suppressed: number;
-    /** Evaluable tracked developers past the first ten. */
-    notShown: number;
   };
   disclosures: {
     /** Sprint items in scope (the sprint's items plus their subtasks). */
     itemsInScope: number;
     /** Of those, items never collected with a complete worklog set. */
     itemsWithoutWorklogSnapshot: number;
-    /** Worklogs on the shown days whose author resolves to nobody. */
-    unattributedWorklogs: number;
+    /**
+     * Worklogs on the shown days counted in no row: by people not on the
+     * list, suppressed people, or listed people with no settled account.
+     */
+    worklogsUncounted: number;
   };
-}
-
-export interface EffortsRosterEntry {
-  canonicalDeveloperId: string;
 }
 
 export interface EffortsWorklog {
@@ -79,113 +76,76 @@ export interface BuildEffortsInput {
   sprintFrom: string | null;
   sprintTo: string | null;
   rule: string;
-  roster: EffortsRosterEntry[];
-  displayNames: ReadonlyMap<string, string>;
-  /** Identity overrides' exclusions plus live Watchlist exclusions. */
-  excluded: ReadonlySet<string>;
-  /** Developers the persisted Jira bridge knows an account for. */
-  jiraLinkedDevelopers: ReadonlySet<string>;
-  /** `jiraSourceKeyOf` → resolution, from `resolveJiraPeople`. */
-  people: ReadonlyMap<string, { developer: string | null; excluded: boolean }>;
+  people: ResolvedPerson[];
   worklogs: EffortsWorklog[];
   itemsInScope: number;
   itemsWithoutWorklogSnapshot: number;
 }
 
+const COUNTED: ReadonlySet<PersonMatchStatus> = new Set(['matched', 'pinned']);
+
 /**
  * Who appears, then what each of them logged.
  *
- * Roster order of operations mirrors the digest's `evaluateRoster`: an entry
- * identity resolution cannot place is a data problem, not a person, and is
- * counted, never named; suppression comes next; only then are the remaining
- * people sorted A–Z and cut at ten. The cut happens AFTER the sort so which
- * ten appear depends on names, never on any figure.
+ * Suppression comes first and is counted, never named — the digest's order.
+ * Everyone else on the list is shown, A–Z by the name on the list; a person
+ * whose Jira account cannot be settled is shown as a gap, not dropped, so the
+ * page never silently shrinks the list an admin wrote.
  */
 export function buildEfforts(input: BuildEffortsInput): EffortsView {
-  const known = new Set(input.displayNames.keys());
-  let unresolved = 0;
   let suppressed = 0;
-  const evaluable: { developer: string; displayName: string }[] = [];
-  for (const entry of input.roster) {
-    const developer = entry.canonicalDeveloperId;
-    if (!known.has(developer)) {
-      unresolved++;
-      continue;
-    }
-    if (
-      input.excluded.has(developer) ||
-      isBotDeveloper(developer) ||
-      isAnonymizedAccount(developer)
-    ) {
+  const shown: ResolvedPerson[] = [];
+  for (const person of input.people) {
+    if (person.suppressed) {
       suppressed++;
-      continue;
+    } else {
+      shown.push(person);
     }
-    evaluable.push({
-      developer,
-      displayName: input.displayNames.get(developer) ?? developer,
-    });
   }
-  evaluable.sort(
-    (a, b) =>
-      a.displayName.localeCompare(b.displayName) ||
-      a.developer.localeCompare(b.developer),
+  shown.sort(
+    (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
   );
-  const shown = evaluable.slice(0, EFFORTS_ROSTER_LIMIT);
-  const shownIds = new Set(shown.map((p) => p.developer));
+
+  const owner = new Map<string, string>();
+  const effort = new Map<string, number[]>();
+  for (const person of shown) {
+    if (COUNTED.has(person.status)) {
+      effort.set(
+        person.id,
+        input.days.map(() => 0),
+      );
+      for (const key of person.accountKeys) {
+        owner.set(key, person.id);
+      }
+    }
+  }
 
   const dayIndex = new Map(input.days.map((key, i) => [key, i]));
-  const effort = new Map<string, number[]>();
-  const seen = new Set<string>();
-  const series = (developer: string) => {
-    let s = effort.get(developer);
-    if (!s) {
-      s = input.days.map(() => 0);
-      effort.set(developer, s);
-    }
-    return s;
-  };
-  const resolve = (
-    login: string | null,
-    name: string | null,
-    email: string | null,
-  ) => {
-    const key = jiraSourceKeyOf({ login, name, email });
-    const hit = key ? input.people.get(key) : undefined;
-    return hit && hit.developer && !hit.excluded ? hit.developer : null;
-  };
-
-  let unattributedWorklogs = 0;
+  let worklogsUncounted = 0;
   for (const w of input.worklogs) {
     const idx = dayIndex.get(istDateKey(w.startedAt));
     if (idx === undefined) {
       continue;
     }
-    const developer = resolve(w.authorLogin, w.authorName, w.authorEmail);
-    if (!developer) {
-      unattributedWorklogs++;
+    const key = jiraSourceKeyOf({
+      login: w.authorLogin,
+      name: w.authorName,
+      email: w.authorEmail,
+    });
+    const id = key ? owner.get(key) : undefined;
+    if (!id) {
+      worklogsUncounted++;
       continue;
     }
-    seen.add(developer);
-    if (shownIds.has(developer)) {
-      series(developer)[idx] += w.timeSpentSeconds;
-    }
+    effort.get(id)![idx] += w.timeSpentSeconds;
   }
 
-  const rows: EffortRow[] = shown.map(({ developer, displayName }) => {
-    // Linked if the persisted bridge knows them, or a worklog in this sprint
-    // resolved to them — either way SprintIQ can see their Jira account, so
-    // zeros mean zeros.
-    const linked =
-      input.jiraLinkedDevelopers.has(developer) || seen.has(developer);
-    return {
-      developer,
-      displayName,
-      jiraLinked: linked,
-      effortSeconds: linked
-        ? (effort.get(developer) ?? input.days.map(() => 0))
-        : null,
-    };
-  });
+  const rows: EffortRow[] = shown.map((person) => ({
+    id: person.id,
+    displayName: person.name,
+    status: person.status,
+    effortSeconds: effort.get(person.id) ?? null,
+  }));
 
   return {
     days: input.days,
@@ -194,16 +154,15 @@ export function buildEfforts(input: BuildEffortsInput): EffortsView {
     sprintTo: input.sprintTo,
     rule: input.rule,
     roster: {
-      tracked: input.roster.length,
-      shown: shown.length,
-      unresolved,
+      listed: input.people.length,
+      shown: rows.length,
+      gaps: rows.filter((row) => row.effortSeconds === null).length,
       suppressed,
-      notShown: evaluable.length - shown.length,
     },
     disclosures: {
       itemsInScope: input.itemsInScope,
       itemsWithoutWorklogSnapshot: input.itemsWithoutWorklogSnapshot,
-      unattributedWorklogs,
+      worklogsUncounted,
     },
   };
 }

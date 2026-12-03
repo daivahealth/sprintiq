@@ -1,4 +1,4 @@
-import type { EffortsView } from '../useInsights';
+import type { EffortsView, PersonMatchStatus } from '../useInsights';
 
 /**
  * Logged seconds → "2h 30m", "45m", "8h". Minutes are rounded; anything
@@ -16,6 +16,49 @@ export function formatLogged(seconds: number): string {
 }
 
 /**
+ * How a list entry matched Jira, in words — shared by Efforts (the gap row)
+ * and People (the match column), so the two pages never describe the same
+ * entry differently.
+ */
+export function matchLabel(status: PersonMatchStatus): {
+  label: string;
+  tone: 'good' | 'warn' | 'bad' | 'neutral';
+  /** Why there are no figures — only for a gap. */
+  gap: string | null;
+} {
+  switch (status) {
+    case 'matched':
+      return { label: 'Matched by name', tone: 'good', gap: null };
+    case 'pinned':
+      return { label: 'Pinned', tone: 'good', gap: null };
+    case 'unmatched':
+      return {
+        label: 'No Jira match',
+        tone: 'warn',
+        gap: 'No Jira account matches this name — pin one on the People tab.',
+      };
+    case 'ambiguous':
+      return {
+        label: 'Several Jira accounts',
+        tone: 'warn',
+        gap: 'More than one Jira account has this name — pin the right one on the People tab.',
+      };
+    case 'conflict':
+      return {
+        label: 'Shared with another entry',
+        tone: 'bad',
+        gap: 'Another entry on the list matches the same Jira account — fix it on the People tab.',
+      };
+    case 'pin_missing':
+      return {
+        label: 'Pinned account not seen',
+        tone: 'bad',
+        gap: 'The pinned Jira account has never been seen — re-pin it on the People tab.',
+      };
+  }
+}
+
+/**
  * The page's disclosures as sentences, only for the ones that apply — each is
  * a reason a cell could understate, and saying nothing when nothing applies
  * keeps the ones that do from being skimmed past.
@@ -23,19 +66,14 @@ export function formatLogged(seconds: number): string {
 export function effortsDisclosures(view: EffortsView): string[] {
   const out: string[] = [];
   const { roster, disclosures } = view;
-  if (roster.notShown > 0) {
+  if (roster.gaps > 0) {
     out.push(
-      `Showing the first ${roster.shown} of ${roster.shown + roster.notShown} tracked developers, A–Z.`,
-    );
-  }
-  if (roster.unresolved > 0) {
-    out.push(
-      `${roster.unresolved} tracked ${plural(roster.unresolved, 'entry', 'entries')} could not be matched to a known developer and ${roster.unresolved === 1 ? 'is' : 'are'} not shown.`,
+      `${roster.gaps} of ${roster.shown} ${plural(roster.shown, 'person has', 'people have')} no settled Jira account and ${roster.gaps === 1 ? 'shows' : 'show'} no figures — see the People tab.`,
     );
   }
   if (roster.suppressed > 0) {
     out.push(
-      `${roster.suppressed} tracked ${plural(roster.suppressed, 'entry is', 'entries are')} excluded (bots, admin exclusions or Watchlist exclusions).`,
+      `${roster.suppressed} ${plural(roster.suppressed, 'person', 'people')} on the list ${roster.suppressed === 1 ? 'is' : 'are'} not shown (bots, admin exclusions or Watchlist exclusions).`,
     );
   }
   if (disclosures.itemsWithoutWorklogSnapshot > 0) {
@@ -43,9 +81,9 @@ export function effortsDisclosures(view: EffortsView): string[] {
       `Worklogs not yet collected for ${disclosures.itemsWithoutWorklogSnapshot} of ${disclosures.itemsInScope} sprint ${plural(disclosures.itemsInScope, 'item', 'items')} — hours may be understated until the backfill catches up.`,
     );
   }
-  if (disclosures.unattributedWorklogs > 0) {
+  if (disclosures.worklogsUncounted > 0) {
     out.push(
-      `${disclosures.unattributedWorklogs} ${plural(disclosures.unattributedWorklogs, 'worklog', 'worklogs')} in this range could not be matched to a developer.`,
+      `${disclosures.worklogsUncounted} ${plural(disclosures.worklogsUncounted, 'worklog', 'worklogs')} in this range ${disclosures.worklogsUncounted === 1 ? 'is' : 'are'} not counted in any row — by people not on the list, or listed people whose Jira account is not settled.`,
     );
   }
   return out;

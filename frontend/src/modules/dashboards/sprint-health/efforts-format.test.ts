@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { EffortsView } from '../useInsights';
-import { effortsDisclosures, formatLogged } from './efforts-format';
+import { effortsDisclosures, formatLogged, matchLabel } from './efforts-format';
 
 describe('formatLogged', () => {
   it('formats hours and minutes', () => {
@@ -19,11 +19,11 @@ function view(overrides: Partial<EffortsView> = {}): EffortsView {
     sprintFrom: null,
     sprintTo: null,
     rule: 'r',
-    roster: { tracked: 0, shown: 0, unresolved: 0, suppressed: 0, notShown: 0 },
+    roster: { listed: 0, shown: 0, gaps: 0, suppressed: 0 },
     disclosures: {
       itemsInScope: 0,
       itemsWithoutWorklogSnapshot: 0,
-      unattributedWorklogs: 0,
+      worklogsUncounted: 0,
     },
     computedAt: '',
     ...overrides,
@@ -38,20 +38,34 @@ describe('effortsDisclosures', () => {
   it('states each reason a figure could understate', () => {
     const lines = effortsDisclosures(
       view({
-        roster: { tracked: 14, shown: 10, unresolved: 1, suppressed: 1, notShown: 2 },
+        roster: { listed: 78, shown: 77, gaps: 3, suppressed: 1 },
         disclosures: {
           itemsInScope: 40,
           itemsWithoutWorklogSnapshot: 6,
-          unattributedWorklogs: 3,
+          worklogsUncounted: 3,
         },
       }),
     );
     expect(lines).toEqual([
-      'Showing the first 10 of 12 tracked developers, A–Z.',
-      '1 tracked entry could not be matched to a known developer and is not shown.',
-      '1 tracked entry is excluded (bots, admin exclusions or Watchlist exclusions).',
+      '3 of 77 people have no settled Jira account and show no figures — see the People tab.',
+      '1 person on the list is not shown (bots, admin exclusions or Watchlist exclusions).',
       'Worklogs not yet collected for 6 of 40 sprint items — hours may be understated until the backfill catches up.',
-      '3 worklogs in this range could not be matched to a developer.',
+      '3 worklogs in this range are not counted in any row — by people not on the list, or listed people whose Jira account is not settled.',
     ]);
+  });
+});
+
+describe('matchLabel', () => {
+  it('gives figures only to matched and pinned entries', () => {
+    expect(matchLabel('matched').gap).toBeNull();
+    expect(matchLabel('pinned').gap).toBeNull();
+    for (const status of [
+      'unmatched',
+      'ambiguous',
+      'conflict',
+      'pin_missing',
+    ] as const) {
+      expect(matchLabel(status).gap).toMatch(/People tab/);
+    }
   });
 });

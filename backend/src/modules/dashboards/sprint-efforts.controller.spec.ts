@@ -14,7 +14,7 @@ describe('InsightsController.sprintEfforts', () => {
   function setup(
     view: unknown = {
       days: ['2026-11-17', '2026-11-18'],
-      rows: [{ developer: 'asha' }, { developer: 'bala' }],
+      rows: [{ displayName: 'ASHA RAO' }, { displayName: 'BALA IYER' }],
     },
   ) {
     const detail = { efforts: jest.fn().mockResolvedValue(view) };
@@ -63,7 +63,7 @@ describe('InsightsController.sprintEfforts', () => {
       metadata: {
         from: '2026-11-17',
         to: '2026-11-18',
-        shown: ['asha', 'bala'],
+        shown: ['ASHA RAO', 'BALA IYER'],
       },
     });
   });

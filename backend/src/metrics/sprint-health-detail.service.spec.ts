@@ -158,6 +158,7 @@ describe('SprintHealthDetailService.commitActivity', () => {
       code,
       identities,
       correlation,
+      {} as never,
     );
   });
 
@@ -658,6 +659,7 @@ describe('SprintHealthDetailService.productivity', () => {
       code,
       identities,
       correlation,
+      {} as never,
     );
   });
 
@@ -966,6 +968,7 @@ describe('SprintHealthDetailService.qualityCheck', () => {
       {} as unknown as CodeService,
       {} as unknown as DeveloperIdentityService,
       correlation,
+      {} as never,
     );
   });
 
@@ -1227,6 +1230,7 @@ describe('SprintHealthDetailService.qualityCheck when nothing has been released'
       {} as unknown as CodeService,
       {} as unknown as DeveloperIdentityService,
       correlation,
+      {} as never,
     );
   });
 
@@ -1309,6 +1313,7 @@ describe('SprintHealthDetailService.checkIns', () => {
       {} as unknown as CodeService,
       identities,
       correlation,
+      {} as never,
     );
   });
 
@@ -1738,6 +1743,7 @@ describe('SprintHealthDetailService.releaseCandidates', () => {
       {} as unknown as CodeService,
       {} as unknown as DeveloperIdentityService,
       correlation,
+      {} as never,
     );
   });
 

@@ -10,6 +10,7 @@ import { InsightsService } from './insights.service';
 import { MetricsService } from './metrics.service';
 import { NoCommitDetectionService } from './no-commit-detection.service';
 import { SprintHealthDetailService } from './sprint-health-detail.service';
+import { SprintHealthPeopleService } from './sprint-health-people.service';
 
 /** BC-8 Metrics & Aggregation Engine + dashboard insight read models. */
 @Module({
@@ -32,6 +33,7 @@ import { SprintHealthDetailService } from './sprint-health-detail.service';
     InsightsService,
     DeveloperActivityService,
     SprintHealthDetailService,
+    SprintHealthPeopleService,
     NoCommitDetectionService,
     ActivityVerificationService,
   ],
@@ -40,6 +42,7 @@ import { SprintHealthDetailService } from './sprint-health-detail.service';
     InsightsService,
     DeveloperActivityService,
     SprintHealthDetailService,
+    SprintHealthPeopleService,
     NoCommitDetectionService,
     ActivityVerificationService,
   ],

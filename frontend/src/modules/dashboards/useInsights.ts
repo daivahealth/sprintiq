@@ -782,13 +782,27 @@ export function useSprintCheckIns(
   });
 }
 
-/** One tracked developer's row on Sprint Health → Efforts (ADR-0014). */
+/**
+ * How a Sprint Health list entry matched Jira (backend
+ * `sprint-health-people.ts#PersonMatchStatus`). Only `matched` and `pinned`
+ * carry figures; every other status is a gap.
+ */
+export type PersonMatchStatus =
+  | 'matched'
+  | 'pinned'
+  | 'unmatched'
+  | 'ambiguous'
+  | 'conflict'
+  | 'pin_missing';
+
+/** One person's row on Sprint Health → Efforts (ADR-0014, amended 2026-12-02). */
 export interface EffortRow {
-  developer: string;
+  /** The Sprint Health list entry's id. */
+  id: string;
+  /** The name as it stands on the list. */
   displayName: string;
-  /** False → no Jira account linked; the series is then `null`, never zeros. */
-  jiraLinked: boolean;
-  /** Seconds logged per day, one entry per `EffortsView.days`. */
+  status: PersonMatchStatus;
+  /** Seconds logged per day, one per `EffortsView.days`; `null` for a gap, never zeros. */
   effortSeconds: number[] | null;
 }
 
@@ -803,16 +817,19 @@ export interface EffortsView {
   /** The rule the figures are computed from — displayed with them (ADR-0014). */
   rule: string;
   roster: {
-    tracked: number;
+    /** Active entries on Sprint Health's people list. */
+    listed: number;
     shown: number;
-    unresolved: number;
+    /** Shown rows with no settled Jira account. */
+    gaps: number;
+    /** Bots, admin and Watchlist exclusions — counted, never named. */
     suppressed: number;
-    notShown: number;
   };
   disclosures: {
     itemsInScope: number;
     itemsWithoutWorklogSnapshot: number;
-    unattributedWorklogs: number;
+    /** Worklogs in range counted in no row (not listed, suppressed, or unsettled). */
+    worklogsUncounted: number;
   };
   computedAt: string;
 }

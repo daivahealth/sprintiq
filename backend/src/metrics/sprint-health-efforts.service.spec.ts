@@ -5,20 +5,22 @@ import { PrismaService } from '../database/prisma.service';
 import { CodeService } from '../modules/code/code.service';
 import { PlanningService } from '../modules/planning/planning.service';
 import { SprintHealthDetailService } from './sprint-health-detail.service';
+import { ResolvedPerson } from './sprint-health-people';
+import { SprintHealthPeopleService } from './sprint-health-people.service';
 
 /**
  * `SprintHealthDetailService.efforts` (ADR-0014) — the data-loading half.
- * The roster and bucketing rules are covered by sprint-efforts.spec; this
- * file pins what is READ: tenant scope, the sprint's item set, and the window.
+ * Who is shown is sprint-health-people(.service).spec, bucketing is
+ * sprint-efforts.spec; this file pins what is READ: tenant scope, the
+ * sprint's item set, the window, and that the people come from Sprint
+ * Health's own list.
  */
 describe('SprintHealthDetailService.efforts', () => {
   let prisma: {
-    trackedDeveloper: { findMany: jest.Mock };
-    watchlistExclusion: { findMany: jest.Mock };
     story: { findMany: jest.Mock };
     jiraWorklog: { findMany: jest.Mock };
   };
-  let identities: jest.Mocked<DeveloperIdentityService>;
+  let people: { resolve: jest.Mock };
   let planning: jest.Mocked<PlanningService>;
   let service: SprintHealthDetailService;
 
@@ -45,30 +47,19 @@ describe('SprintHealthDetailService.efforts', () => {
         { externalKey: 'ACT-2', type: 'story', worklogsCollectedAt: null },
       ]),
     } as unknown as jest.Mocked<PlanningService>;
-    identities = {
-      attributionIndex: jest.fn().mockResolvedValue({
-        byLogin: new Map(),
-        byEmail: new Map(),
-        displayNames: new Map([['asha', 'Asha Rao']]),
-        excluded: new Set(),
-      }),
-      jiraAssigneeIndex: jest.fn().mockResolvedValue({
-        byDeveloper: new Map([['asha', { logins: ['acc-asha'], names: [] }]]),
-        assignees: { observed: 1, matched: 1, unmatched: 0 },
-      }),
-      resolveJiraPeople: jest
-        .fn()
-        .mockResolvedValue(
-          new Map([['login:acc-asha', { developer: 'asha', excluded: false }]]),
-        ),
-    } as unknown as jest.Mocked<DeveloperIdentityService>;
+    const asha: ResolvedPerson = {
+      id: 'e-asha',
+      name: 'ASHA RAO',
+      jiraAccountId: null,
+      status: 'matched',
+      accountKeys: ['login:acc-asha'],
+      jiraNames: ['Asha Rao'],
+      developer: 'asha',
+      suppressed: null,
+      suggestions: [],
+    };
+    people = { resolve: jest.fn().mockResolvedValue([asha]) };
     prisma = {
-      trackedDeveloper: {
-        findMany: jest
-          .fn()
-          .mockResolvedValue([{ canonicalDeveloperId: 'asha' }]),
-      },
-      watchlistExclusion: { findMany: jest.fn().mockResolvedValue([]) },
       story: {
         findMany: jest.fn().mockResolvedValue([
           {
@@ -102,8 +93,9 @@ describe('SprintHealthDetailService.efforts', () => {
       prisma as unknown as PrismaService,
       planning,
       {} as unknown as CodeService,
-      identities,
+      {} as unknown as DeveloperIdentityService,
       {} as unknown as CorrelationService,
+      people as unknown as SprintHealthPeopleService,
     );
   });
 
@@ -115,20 +107,11 @@ describe('SprintHealthDetailService.efforts', () => {
 
   it('reads every table for the calling tenant only', async () => {
     await service.efforts('42');
-    expect(
-      prisma.trackedDeveloper.findMany.mock.calls[0][0].where,
-    ).toMatchObject({
-      tenantId: 't1',
-      active: true,
-    });
-    expect(
-      prisma.watchlistExclusion.findMany.mock.calls[0][0].where.tenantId,
-    ).toBe('t1');
+    expect(people.resolve).toHaveBeenCalledWith('t1');
     expect(prisma.story.findMany.mock.calls[0][0].where.tenantId).toBe('t1');
     expect(prisma.jiraWorklog.findMany.mock.calls[0][0].where.tenantId).toBe(
       't1',
     );
-    expect(identities.resolveJiraPeople.mock.calls[0][0]).toBe('t1');
   });
 
   it('scopes to the sprint’s items plus their subtasks, and reads worklogs by whole IST days', async () => {
@@ -145,8 +128,9 @@ describe('SprintHealthDetailService.efforts', () => {
 
     expect(view!.rows).toEqual([
       expect.objectContaining({
-        developer: 'asha',
-        jiraLinked: true,
+        id: 'e-asha',
+        displayName: 'ASHA RAO',
+        status: 'matched',
         effortSeconds: [3600, 0, 0, 0, 0, 0, 0],
       }),
     ]);
@@ -156,12 +140,10 @@ describe('SprintHealthDetailService.efforts', () => {
     });
   });
 
-  it('suppresses a live Watchlist exclusion like the digest does', async () => {
-    prisma.watchlistExclusion.findMany.mockResolvedValue([
-      { canonicalDeveloperId: 'asha' },
-    ]);
+  it('shows the people on Sprint Health’s own list — not the digest’s tracked roster', async () => {
+    people.resolve.mockResolvedValue([]);
     const view = await service.efforts('42');
     expect(view!.rows).toEqual([]);
-    expect(view!.roster.suppressed).toBe(1);
+    expect(view!.roster.listed).toBe(0);
   });
 });
