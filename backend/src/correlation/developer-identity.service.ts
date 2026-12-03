@@ -546,8 +546,10 @@ export class DeveloperIdentityService {
    * in memory. Same evidence, same refusal to guess, nothing written.
    *
    * Keyed by `jiraSourceKeyOf`. `developer` is null when the person resolves to
-   * nobody (unmatched) or to more than one developer (ambiguous) — the caller
-   * counts them as unattributed rather than crediting anyone.
+   * nobody (unmatched) or to more than one developer (ambiguous); this
+   * function credits no one. (Sprint Health's people matcher,
+   * `resolveSprintHealthPeople`, may still match such an account to a list
+   * entry by its display name — an admin's list, not an inference.)
    */
   async resolveJiraPeople(
     tenantId: string,

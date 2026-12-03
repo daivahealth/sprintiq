@@ -142,6 +142,7 @@ describe('SprintHealthDetailService.workBreakdown', () => {
       code,
       {} as unknown as DeveloperIdentityService,
       correlation,
+      {} as never,
     );
   });
 

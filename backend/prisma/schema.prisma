@@ -1172,6 +1172,40 @@ model TrackedDeveloper {
   @@map("notification_tracked_developer")
 }
 
+/// Sprint Health's own list of people (2026-12-02, ADR-0014 amendment) — who
+/// the admin-only Efforts page shows. Separate from `TrackedDeveloper`, which
+/// is the daily digest's roster: the two lists answer different questions and
+/// are edited by different decisions.
+///
+/// An entry is a NAME as an admin typed it (a resource sheet's spelling), not
+/// a developer id: the people logging Jira time are not all GitHub developers,
+/// so the list cannot be keyed on an identity only GitHub produces. It is
+/// matched to Jira accounts at READ time (`resolveSprintHealthPeople`) — by
+/// normalized name, or by the account an admin pinned — so a match improves as
+/// identity data does, and nothing is guessed: an ambiguous name is shown as a
+/// gap until an admin pins it.
+model SprintHealthPerson {
+  id              String   @id
+  tenantId        String
+  /// Displayed on the page, verbatim.
+  name            String
+  /// `normalizeIdentityKey(name)` — the matching key and the uniqueness key,
+  /// so "Rohan R Venugopal" and "ROHAN R VENUGOPAL" are one entry.
+  nameKey         String
+  /// The Jira account id an admin pinned this entry to, when the name alone
+  /// does not match (or matches more than one person). Overrides name matching.
+  jiraAccountId   String?
+  /// Soft, so taking someone off the list is a recorded act, not a gap.
+  active          Boolean  @default(true)
+  createdByUserId String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([tenantId, nameKey])
+  @@index([tenantId, active])
+  @@map("dashboards_sprint_health_person")
+}
+
 /// One row per reported day: what was evaluated, who was named, what was
 /// delivered.
 ///

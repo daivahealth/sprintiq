@@ -1,6 +1,6 @@
 # ADR-0014: Per-developer Jira efforts on Sprint Health (admin only)
 
-- **Status:** Accepted — implemented 2026-11-23. The page is explicitly provisional and expected to change; any change to *who* it names, *what* it shows per person or *who can see it* needs this decision taken again.
+- **Status:** Accepted — implemented 2026-11-23; **amended 2026-12-02** (who the page names: Sprint Health's own people list — see the Amendment below). The page is explicitly provisional and expected to change; any change to *who* it names, *what* it shows per person or *who can see it* needs this decision taken again.
 - **Date:** 2026-11-23
 - **Deciders:** Product owner
 - **Related:** [CLAUDE.md](../../CLAUDE.md) ("Metrics are ethics-first"), [ADR-0009](0009-attributed-commit-digest.md) (whose admin-only, audited Watchlist view is the precedent followed here), [features/DASHBOARDS.md §4.1.5](../features/DASHBOARDS.md), [features/METRICS.md](../features/METRICS.md) (`effort_logged`), [api/README.md §6, §9](../api/README.md), [architecture/DATA-MODEL.md](../architecture/DATA-MODEL.md), [security/AUTH-AND-RBAC.md](../security/AUTH-AND-RBAC.md)
@@ -22,7 +22,7 @@ These conditions are load-bearing and enforced in code:
 
 1. **Admins only, every view audited.** The endpoint is `@Roles(Role.ADMIN)` and writes `dashboards.sprint_health.efforts.view` to the audit log on every read, recording the sprint, range and who was shown (`InsightsController.sprintEfforts`). The nav and route show the tab to admins only. Not modelled on the Developer page, which is open to every role and unaudited.
 2. **The rule ships with the figures.** One constant, `EFFORTS_RULE_TEXT` (`backend/src/common/efforts-rule.ts`), returned in the payload and displayed under the grid. It states how hours are counted (worklog start day, IST, so a past day changes when someone backfills), that visibility-restricted worklogs are not counted, and that this is a record, not a productivity measure.
-3. **Never a ranking.** People are chosen and listed **A–Z by display name** — the first ten after the sort, so which ten appear never depends on any figure. There are no per-person totals, no grade, no comparison and no sort by hours (`buildEfforts`, `sprint-efforts.ts`).
+3. **Never a ranking.** People are chosen and listed **A–Z by display name** — the first ten after the sort, so which ten appear never depends on any figure *(since 2026-12-02: everyone on Sprint Health's people list, A–Z by the name on the list, no cap — see the Amendment)*. There are no per-person totals, no grade, no comparison and no sort by hours (`buildEfforts`, `sprint-efforts.ts`).
 4. **Suppressions before anyone is named,** in the digest's order: roster entries identity resolution cannot place are counted, never named; bots, anonymized accounts, admin identity exclusions and live Watchlist exclusions are suppressed.
 5. **Gaps are disclosed, never shown as zeros.** A tracked developer with no Jira account SprintIQ can link reads "No Jira account linked", not a row of zeros. The page states how many sprint items have never had their worklogs collected, how many worklogs could not be attributed, and how many tracked developers are not shown.
 6. **Lineage.** Worklogs enter through the single ingestion pipeline as `planning.issue.worklogs` envelopes kept in the raw-event store; each `planning_worklog` row records the raw event it was last written from.
@@ -59,3 +59,31 @@ These conditions are load-bearing and enforced in code:
 **Also show subtasks created per day.** Shipped in the first draft of this change (credited to the immutable Jira `creator`, not the editable `reporter`) and removed before merge, 2026-11-23, at the product owner's request: the daily check-in is effort logged only. The collector still records each issue's `creator` (`planning_story.creator_login/creator_name`, filled by the same backfill) — issue metadata, displayed nowhere. Showing a per-person subtask figure again needs this decision taken again (condition: "adding another per-person figure").
 
 **Resolve worklog authors in the persisted assignee pass.** Rejected for the reason under "Identity" above.
+
+## Amendment 2026-12-02 — Sprint Health's own people list
+
+**Decided 2026-12-02 by the product owner**, who supplied the list of 77 people the page should show and asked that Sprint Health keep its own editable copy of it.
+
+**What changes — who the page names.** Efforts shows every active entry on a new, admin-editable list, **Sprint Health → People** (`/sprint-health/people`, table `dashboards_sprint_health_person`), instead of the first ten tracked developers. There is no cap. The digest's Tracked Developers roster is untouched and no longer read by Efforts: the two lists answer different questions, and editing one never changes the other.
+
+**Entries are names, matched to Jira at read time** (`resolveSprintHealthPeople`, `backend/src/metrics/sprint-health-people.ts`). A roster keyed on GitHub-derived developer ids cannot hold the people who log time without committing, and a resource sheet lists names. So:
+
+- an entry matches the Jira account(s) whose display name normalizes to the same key (`normalizeIdentityKey`: case, spaces and punctuation ignored), or the one account an admin **pinned**;
+- several accounts under one name count only when identity resolution already maps them all to one developer (one person, two Jira accounts); otherwise the entry is **ambiguous** — a gap until an admin pins one. Two people sharing a name is not something a name can settle, so nothing is guessed;
+- an account claimed by two entries makes both a **conflict** gap, so no worklog is counted for two names;
+- once matched to a developer, every Jira account identity resolution maps to that developer counts (the rollup every other board uses);
+- an unmatched name is offered **suggestions** (accounts whose name contains every word of it, or the reverse) that an admin must click to pin — never applied on their own.
+
+The Jira directory matched against is every account SprintIQ has seen — persisted Jira identities plus every worklog author, resolved with `resolveJiraPeople` (read-only, as under "Identity").
+
+**Conditions, restated where they change.**
+
+- *Condition 1* now also covers the list: `GET/POST/PATCH/DELETE /dashboards/sprint-health/people` are admin-only, every mutation is audited (the global `AuditInterceptor`), and removal is soft. The Efforts view audit records the **names shown** (it recorded developer ids).
+- *Condition 3:* everyone on the list, **A–Z by the name on the list** — never ordered, totalled or graded by any figure.
+- *Condition 4:* bots, anonymized accounts, admin identity exclusions and live Watchlist exclusions are still suppressed — counted, never named. "Unresolved roster entries" no longer exist as such: a name that cannot be settled to an account is shown as a **gap row** stating why (no figures), because it is a name an admin wrote down, not an identity row that might be noise.
+- *Condition 5:* a gap row carries a `null` series, never zeros; the page discloses how many listed people are gaps or suppressed, and how many worklogs in range are counted in no row (by people not on the list, suppressed people, or listed people whose account is not settled; it disclosed "unattributed" worklogs).
+- Conditions 2 and 6 are unchanged; `EFFORTS_RULE_TEXT` now names the list and how it is matched.
+
+**Consequences.** A larger page (77 rows on the reference tenant). A name's match improves as identity data does, with nothing persisted. Additive migration `20261202100000_sprint_health_people` (one table), applied manually like every other. The list starts empty on deploy; an admin pastes the names on the People tab (a pasted column's header and blank lines are ignored).
+
+**Still needs this decision taken again:** showing Efforts or the list to another role, adding another per-person figure, or ordering by a figure.

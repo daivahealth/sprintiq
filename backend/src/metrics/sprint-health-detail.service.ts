@@ -21,6 +21,7 @@ import { distinctCommitsBySha } from './commit-dedupe';
 import { candidateTicketKeys, ticketKeysByCommit } from './developer-tickets';
 import { isMergeCommit, partitionMerges } from './merge-commits';
 import { EffortsView, buildEfforts } from './sprint-efforts';
+import { SprintHealthPeopleService } from './sprint-health-people.service';
 
 /** The sprint's own elapsed window, clamped to now. */
 export interface SprintWindowDates {
@@ -436,6 +437,7 @@ export class SprintHealthDetailService {
     private readonly code: CodeService,
     private readonly identities: DeveloperIdentityService,
     private readonly correlation: CorrelationService,
+    private readonly people: SprintHealthPeopleService,
   ) {}
 
   /**
@@ -992,7 +994,8 @@ export class SprintHealthDetailService {
 
   /**
    * Sprint Health → Efforts (ADR-0014, admin-only): per day, the Jira hours
-   * logged by the first ten tracked developers, A–Z.
+   * logged by everyone on Sprint Health's own people list, A–Z (amended
+   * 2026-12-02 — it was the first ten tracked developers).
    *
    * Same window discipline as `checkIns` — the caller's range clamped into the
    * sprint's elapsed window — but bucketed by IST DAY rather than by instant:
@@ -1005,10 +1008,10 @@ export class SprintHealthDetailService {
    * on the subtask. Subtasks normally carry their parent's sprint, but the
    * parent link is the one Jira guarantees, so both are read.
    *
-   * People are resolved with `resolveJiraPeople` — the persisted assignee
-   * bridge first, the same ladder in memory for anyone else — so a person who
-   * logs time but is never an assignee is still recognised, without changing
-   * the assignee coverage other boards publish.
+   * Who each list entry is — which Jira accounts its hours come from — is
+   * `SprintHealthPeopleService.resolve`: by name or an admin's pin, at read
+   * time, nothing persisted, so the assignee coverage other boards publish is
+   * untouched.
    */
   async efforts(
     sprintExternalId: string,
@@ -1029,19 +1032,9 @@ export class SprintHealthDetailService {
     );
     const days = dayKeysBetween(start, end);
 
-    const [items, index, jiraIndex, roster, exclusionRows] = await Promise.all([
+    const [items, people] = await Promise.all([
       this.planning.listItemsForSprint(tenantId, sprintExternalId, projects),
-      this.identities.attributionIndex(tenantId),
-      this.identities.jiraAssigneeIndex(tenantId),
-      this.prisma.trackedDeveloper.findMany({
-        where: { tenantId, active: true },
-        select: { canonicalDeveloperId: true },
-      }),
-      this.prisma.watchlistExclusion.findMany({
-        // Live only — a lapsed exclusion is not a statement about now.
-        where: { tenantId, expiresAt: { gt: new Date() } },
-        select: { canonicalDeveloperId: true },
-      }),
+      this.people.resolve(tenantId),
     ]);
 
     const sprintKeys = items.map((item) => item.externalKey);
@@ -1082,27 +1075,12 @@ export class SprintHealthDetailService {
             },
           })
         : [];
-    const people = await this.identities.resolveJiraPeople(
-      tenantId,
-      worklogs.map((w) => ({
-        login: w.authorLogin,
-        name: w.authorName,
-        email: w.authorEmail,
-      })),
-    );
 
     return buildEfforts({
       days,
       sprintFrom: istDateKey(win.from),
       sprintTo: istDateKey(win.to),
       rule: EFFORTS_RULE_TEXT,
-      roster,
-      displayNames: index.displayNames,
-      excluded: new Set([
-        ...index.excluded,
-        ...exclusionRows.map((row) => row.canonicalDeveloperId),
-      ]),
-      jiraLinkedDevelopers: new Set(jiraIndex.byDeveloper.keys()),
       people,
       worklogs,
       itemsInScope: scope.size,

@@ -1,10 +1,26 @@
-import {
-  BuildEffortsInput,
-  EFFORTS_ROSTER_LIMIT,
-  buildEfforts,
-} from './sprint-efforts';
+import { BuildEffortsInput, buildEfforts } from './sprint-efforts';
+import { ResolvedPerson } from './sprint-health-people';
 
 const DAYS = ['2026-11-17', '2026-11-18', '2026-11-19'];
+
+function person(
+  id: string,
+  name: string,
+  overrides: Partial<ResolvedPerson> = {},
+): ResolvedPerson {
+  return {
+    id,
+    name,
+    jiraAccountId: null,
+    status: 'matched',
+    accountKeys: [`login:acc-${id}`],
+    jiraNames: [name],
+    developer: id,
+    suppressed: null,
+    suggestions: [],
+    ...overrides,
+  };
+}
 
 function input(overrides: Partial<BuildEffortsInput> = {}): BuildEffortsInput {
   return {
@@ -12,20 +28,7 @@ function input(overrides: Partial<BuildEffortsInput> = {}): BuildEffortsInput {
     sprintFrom: '2026-11-17',
     sprintTo: '2026-11-19',
     rule: 'RULE',
-    roster: [
-      { canonicalDeveloperId: 'asha' },
-      { canonicalDeveloperId: 'bala' },
-    ],
-    displayNames: new Map([
-      ['asha', 'Asha Rao'],
-      ['bala', 'Bala Iyer'],
-    ]),
-    excluded: new Set(),
-    jiraLinkedDevelopers: new Set(['asha', 'bala']),
-    people: new Map([
-      ['login:acc-asha', { developer: 'asha', excluded: false }],
-      ['login:acc-bala', { developer: 'bala', excluded: false }],
-    ]),
+    people: [person('asha', 'Asha Rao'), person('bala', 'Bala Iyer')],
     worklogs: [],
     itemsInScope: 4,
     itemsWithoutWorklogSnapshot: 1,
@@ -47,53 +50,75 @@ const log = (
 });
 
 describe('buildEfforts', () => {
-  it('lists the first ten evaluable tracked developers A–Z — chosen by name, never by any figure', () => {
+  it('shows everyone on the list, A–Z by the name on the list — never by any figure, and no cap', () => {
     const ids = Array.from(
-      { length: 13 },
-      (_, i) => `dev${String(i).padStart(2, '0')}`,
+      { length: 77 },
+      (_, i) => `p${String(i).padStart(2, '0')}`,
     );
     const view = buildEfforts(
       input({
-        // Roster order deliberately reversed: the cut must follow the sort.
-        roster: [...ids].reverse().map((id) => ({ canonicalDeveloperId: id })),
-        displayNames: new Map(ids.map((id) => [id, id.toUpperCase()])),
-        jiraLinkedDevelopers: new Set(ids),
+        // List order deliberately reversed: the order must follow the names.
+        people: [...ids].reverse().map((id) => person(id, id.toUpperCase())),
         // The busiest person sorts last and must still not jump the queue.
-        people: new Map([
-          ['login:acc-12', { developer: 'dev12', excluded: false }],
-        ]),
-        worklogs: [log('acc-12', '2026-11-18T10:00:00+05:30', 36_000)],
+        worklogs: [log('acc-p76', '2026-11-18T10:00:00+05:30', 36_000)],
       }),
     );
-    expect(view.rows).toHaveLength(EFFORTS_ROSTER_LIMIT);
-    expect(view.rows.map((r) => r.developer)).toEqual(ids.slice(0, 10));
-    expect(view.roster).toMatchObject({ tracked: 13, shown: 10, notShown: 3 });
+    expect(view.rows).toHaveLength(77);
+    expect(view.rows.map((r) => r.id)).toEqual(ids);
+    expect(view.rows[76].effortSeconds).toEqual([0, 36_000, 0]);
+    expect(view.roster).toEqual({
+      listed: 77,
+      shown: 77,
+      gaps: 0,
+      suppressed: 0,
+    });
   });
 
-  it('counts but never names unresolved and suppressed roster entries', () => {
+  it('counts but never names suppressed people', () => {
     const view = buildEfforts(
       input({
-        roster: [
-          { canonicalDeveloperId: 'asha' },
-          { canonicalDeveloperId: 'ghost' }, // unknown to identity resolution
-          { canonicalDeveloperId: 'bala' }, // excluded by an admin
-          { canonicalDeveloperId: 'dependabot[bot]' },
+        people: [
+          person('asha', 'Asha Rao'),
+          person('bala', 'Bala Iyer', { suppressed: 'watchlist' }),
+          person('bot', 'Build Bot', { suppressed: 'bot' }),
         ],
-        displayNames: new Map([
-          ['asha', 'Asha Rao'],
-          ['bala', 'Bala Iyer'],
-          ['dependabot[bot]', 'dependabot'],
-        ]),
-        excluded: new Set(['bala']),
+        worklogs: [log('acc-bala', '2026-11-17T10:00:00+05:30', 600)],
       }),
     );
-    expect(view.rows.map((r) => r.developer)).toEqual(['asha']);
-    expect(view.roster).toMatchObject({
-      tracked: 4,
-      shown: 1,
-      unresolved: 1,
-      suppressed: 2,
+    expect(view.rows.map((r) => r.id)).toEqual(['asha']);
+    expect(view.roster).toMatchObject({ listed: 3, shown: 1, suppressed: 2 });
+    // A suppressed person's hours are not shown anywhere — and their worklog
+    // is disclosed only as one by someone not on the page.
+    expect(view.disclosures.worklogsUncounted).toBe(1);
+  });
+
+  it('shows an entry with no settled Jira account as a gap — a null series, never a row of zeros', () => {
+    const view = buildEfforts(
+      input({
+        people: [
+          person('asha', 'Asha Rao'),
+          person('cyra', 'Cyra', {
+            status: 'unmatched',
+            accountKeys: [],
+            developer: null,
+          }),
+          person('dev', 'Dev', {
+            status: 'ambiguous',
+            accountKeys: [],
+            developer: null,
+          }),
+        ],
+      }),
+    );
+    expect(view.rows.find((r) => r.id === 'cyra')).toMatchObject({
+      status: 'unmatched',
+      effortSeconds: null,
     });
+    expect(view.rows.find((r) => r.id === 'dev')?.effortSeconds).toBeNull();
+    expect(view.rows.find((r) => r.id === 'asha')?.effortSeconds).toEqual([
+      0, 0, 0,
+    ]);
+    expect(view.roster).toMatchObject({ shown: 3, gaps: 2 });
   });
 
   it('buckets hours by the IST day the work was started', () => {
@@ -111,12 +136,51 @@ describe('buildEfforts', () => {
     expect(view.rows[0].effortSeconds).toEqual([1800, 3600, 600]);
   });
 
+  it('sums every account the entry matched — one person, two Jira accounts', () => {
+    const view = buildEfforts(
+      input({
+        people: [
+          person('asha', 'Asha Rao', {
+            accountKeys: ['login:acc-asha', 'login:acc-asha-2'],
+          }),
+        ],
+        worklogs: [
+          log('acc-asha', '2026-11-17T10:00:00+05:30', 600),
+          log('acc-asha-2', '2026-11-17T11:00:00+05:30', 1200),
+        ],
+      }),
+    );
+    expect(view.rows[0].effortSeconds).toEqual([1800, 0, 0]);
+  });
+
+  it('matches a worklog with no account id by its author name key', () => {
+    const view = buildEfforts(
+      input({
+        people: [person('asha', 'Asha Rao', { accountKeys: ['name:asharao'] })],
+        worklogs: [log(null, '2026-11-17T10:00:00+05:30', 60, 'ASHA RAO')],
+      }),
+    );
+    expect(view.rows[0].effortSeconds).toEqual([60, 0, 0]);
+  });
+
   it('ignores worklogs outside the shown days — a carried-over item’s earlier time is not this sprint’s', () => {
     const view = buildEfforts(
       input({ worklogs: [log('acc-asha', '2026-11-10T10:00:00+05:30', 7200)] }),
     );
     expect(view.rows[0].effortSeconds).toEqual([0, 0, 0]);
-    expect(view.disclosures.unattributedWorklogs).toBe(0);
+    expect(view.disclosures.worklogsUncounted).toBe(0);
+  });
+
+  it('discloses worklogs counted in no row', () => {
+    const view = buildEfforts(
+      input({
+        worklogs: [
+          log('acc-stranger', '2026-11-17T10:00:00+05:30', 60),
+          log('acc-asha', '2026-11-17T10:00:00+05:30', 60),
+        ],
+      }),
+    );
+    expect(view.disclosures.worklogsUncounted).toBe(1);
   });
 
   it('reports effort logged only — no per-person figure beyond hours', () => {
@@ -124,59 +188,14 @@ describe('buildEfforts', () => {
       input({ worklogs: [log('acc-bala', '2026-11-18T11:00:00+05:30', 900)] }),
     );
     expect(Object.keys(view.rows[0]).sort()).toEqual([
-      'developer',
       'displayName',
       'effortSeconds',
-      'jiraLinked',
+      'id',
+      'status',
     ]);
-    expect(
-      view.rows.find((r) => r.developer === 'bala')?.effortSeconds,
-    ).toEqual([0, 900, 0]);
-  });
-
-  it('a person with no Jira link gets a null series — a data gap, never a row of zeros', () => {
-    const view = buildEfforts(
-      input({ jiraLinkedDevelopers: new Set(['asha']), people: new Map() }),
-    );
-    const bala = view.rows.find((r) => r.developer === 'bala');
-    expect(bala).toMatchObject({
-      jiraLinked: false,
-      effortSeconds: null,
-    });
-  });
-
-  it('treats someone linked only through this sprint’s worklogs as linked', () => {
-    const view = buildEfforts(
-      input({
-        jiraLinkedDevelopers: new Set(),
-        worklogs: [log('acc-bala', '2026-11-17T10:00:00+05:30', 60)],
-      }),
-    );
-    expect(view.rows.find((r) => r.developer === 'bala')?.jiraLinked).toBe(
-      true,
-    );
-    expect(view.rows.find((r) => r.developer === 'asha')?.jiraLinked).toBe(
-      false,
-    );
-  });
-
-  it('counts a worklog whose author resolves to nobody — or to an excluded identity — as unattributed', () => {
-    const view = buildEfforts(
-      input({
-        people: new Map([
-          ['login:acc-asha', { developer: 'asha', excluded: false }],
-          ['login:acc-x', { developer: null, excluded: false }],
-          ['login:acc-bot', { developer: 'bot', excluded: true }],
-        ]),
-        worklogs: [
-          log('acc-x', '2026-11-17T10:00:00+05:30', 60),
-          log('acc-bot', '2026-11-17T10:00:00+05:30', 60),
-          log('acc-asha', '2026-11-17T10:00:00+05:30', 60),
-        ],
-      }),
-    );
-    expect(view.disclosures.unattributedWorklogs).toBe(2);
-    expect(view.rows[0].effortSeconds).toEqual([60, 0, 0]);
+    expect(view.rows.find((r) => r.id === 'bala')?.effortSeconds).toEqual([
+      0, 900, 0,
+    ]);
   });
 
   it('carries the rule and the collection disclosures through', () => {

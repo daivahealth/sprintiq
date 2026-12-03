@@ -147,8 +147,9 @@ export const DASHBOARD_REGISTRY: {
     path: '/sprint-health',
     description: 'Committed vs completed, linkage coverage, by-type progress.',
     roles: ALL_ROLES,
-    // Efforts (2026-11-23, ADR-0014) is admin-only, so for every other role
-    // this filters down to the board alone and the nav shows no sub-items.
+    // Efforts (2026-11-23, ADR-0014) and People (2026-12-02) are admin-only,
+    // so for every other role this filters down to the board alone and the
+    // nav shows no sub-items.
     children: [
       {
         key: 'sprint-health-board',
@@ -162,7 +163,15 @@ export const DASHBOARD_REGISTRY: {
         title: 'Efforts',
         path: '/sprint-health/efforts',
         description:
-          'Jira hours logged per day, for ten tracked developers A–Z. Admins only.',
+          'Jira hours logged per day, for the people on Sprint Health’s list, A–Z. Admins only.',
+        roles: [Role.ADMIN],
+      },
+      {
+        key: 'sprint-health-people',
+        title: 'People',
+        path: '/sprint-health/people',
+        description:
+          'Sprint Health’s own editable list of people — who Efforts shows. Admins only.',
         roles: [Role.ADMIN],
       },
     ],
@@ -515,8 +524,8 @@ export class InsightsController {
   }
 
   /**
-   * Sprint Health → Efforts (ADR-0014): Jira hours logged per day by the first
-   * ten tracked developers, A–Z.
+   * Sprint Health → Efforts (ADR-0014): Jira hours logged per day by everyone
+   * on Sprint Health's own people list, A–Z (amended 2026-12-02).
    *
    * **Admins only, and every view is audit-logged** — the conditions the
    * decision permitting a named per-person figure here was taken on. Not
@@ -558,7 +567,7 @@ export class InsightsController {
       metadata: {
         from: view.days[0] ?? null,
         to: view.days[view.days.length - 1] ?? null,
-        shown: view.rows.map((row) => row.developer),
+        shown: view.rows.map((row) => row.displayName),
       },
     });
     return { ...view, computedAt: new Date().toISOString() };

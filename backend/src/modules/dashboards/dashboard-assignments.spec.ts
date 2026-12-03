@@ -49,14 +49,21 @@ describe('dashboardAssignments', () => {
     );
   });
 
-  it('shows the Sprint Health Efforts subpage to admins only', () => {
+  it('shows the Sprint Health Efforts and People subpages to admins only', () => {
     const sprintHealth = dashboardAssignments([Role.ADMIN]).find(
       (d) => d.key === 'sprint-health',
     );
     expect(sprintHealth?.children?.map((c) => c.path)).toEqual([
       '/sprint-health',
       '/sprint-health/efforts',
+      '/sprint-health/people',
     ]);
+    const viewer = dashboardAssignments([Role.DEVELOPER]).find(
+      (d) => d.key === 'sprint-health',
+    );
+    expect(viewer?.children?.map((c) => c.path) ?? []).not.toContain(
+      '/sprint-health/people',
+    );
   });
 
   it('shows the Tracked Developers subpage to admins only, without its roles', () => {
