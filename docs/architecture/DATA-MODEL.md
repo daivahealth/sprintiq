@@ -54,7 +54,7 @@ Authoritative reference for SprintIQ's logical data model — the raw-event stor
 | `dead_letter_event` | `id`, `tenant_id`, `raw_event_id?`, `reason`, `payload`, `created_at` | Validation/processing failures for replay & alerting. |
 | `github_copilot_sync` | `id`, `tenant_id`, `org`, `last_complete_day?` (DATE, UTC), `last_run_at?`, `last_status?`, `last_error?` | Implemented as `collectors_github_copilot_sync` ([ADR-0012](../ADR/0012-per-developer-copilot-usage.md)). The Copilot usage-metrics sync's cursor, unique on `(tenant_id, org)`. `last_complete_day` only ever covers days whose report was read whole; `last_status` is `ok` / `forbidden` / `not_found` / `rate_limited` / `no_token` / `error`, and `forbidden` almost always means token scope, SSO, or the org's "Copilot usage metrics" policy. Collector state, not a domain fact; the code context never reads it. |
 
-`processing_status`: `received → normalized → correlated → failed`. Replay = re-run normalization over `raw_event` rows.
+`processing_status`: `received → normalized`, or `received → superseded` (stateful entities only; immutable facts, incl. `code.repo.lifecycle`, are always replayed). `normalized` only once every handler of the domain event succeeded; `received` past 5 minutes means stuck — the process died before publishing, or a handler threw — and is recovered by `IngestionService.recoverStuck`, which replays it or, when a newer event for the same entity was processed since, marks it `superseded` (api/README.md §3, §12 #76). While an event is `received`, `processed_at` records the last failed replay attempt. (`correlated`/`failed` are reserved, not written today.) Replay = re-publish the stored envelope.
 
 ---
 

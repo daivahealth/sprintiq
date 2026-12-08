@@ -29,14 +29,23 @@ export class EventBus {
     };
   }
 
-  /** Publish an event to all subscribers. Handler failures are isolated + logged. */
-  async publish<T>(event: DomainEvent<T>): Promise<void> {
+  /**
+   * Publish an event to all subscribers. Handler failures are isolated — one
+   * failing handler never stops the others — and logged, and **counted**: the
+   * ingestion pipeline must know a projection failed, so it can leave the raw
+   * event `received` for a retry instead of claiming it was processed
+   * (api/README.md §12 #76). Swallowed silently, a database blip in a
+   * projector lost that event for good.
+   */
+  async publish<T>(event: DomainEvent<T>): Promise<{ failures: number }> {
     const list = this.handlers.get(event.type) ?? [];
+    let failures = 0;
     await Promise.all(
       list.map(async (handler) => {
         try {
           await handler(event);
         } catch (err) {
+          failures++;
           this.logger.error(
             `Handler for "${event.type}" failed (tenant=${event.tenantId}): ${
               (err as Error).message
@@ -45,5 +54,6 @@ export class EventBus {
         }
       }),
     );
+    return { failures };
   }
 }

@@ -10,6 +10,7 @@ import {
   GithubCommit,
 } from './github.client';
 import { GithubCollector } from './github.collector';
+import { persistCursorsLikeScheduler } from '../../framework/persist-poll-cursors.fakes';
 
 function baseConnection(overrides: Partial<Connection> = {}): Connection {
   return {
@@ -107,7 +108,10 @@ describe('GithubCollector.poll', () => {
     secrets = {
       resolve: jest.fn().mockResolvedValue('tok'),
     } as unknown as jest.Mocked<SecretsService>;
-    collector = new GithubCollector(client, connections, secrets);
+    collector = persistCursorsLikeScheduler(
+      new GithubCollector(client, connections, secrets),
+      connections,
+    );
   });
 
   afterEach(() => {
@@ -136,6 +140,22 @@ describe('GithubCollector.poll', () => {
   it('reports an unconfigured connection as skipped, not as an empty success', async () => {
     const result = await collector.poll(baseConnection({ config: {} }));
     expect(result).toEqual({ envelopes: [], skipped: 'not-configured' });
+  });
+
+  it('returns its cursors and never saves them itself — the scheduler saves them after ingestion (§12 #76)', async () => {
+    // Unwrapped: what `poll()` itself does. A cursor saved before ingestion
+    // skips, for good, whatever a process dying mid-ingestion never stored.
+    const raw = new GithubCollector(client, connections, secrets);
+    client.listPullRequestsPage.mockResolvedValue({
+      items: [pull({ number: 1, updated_at: new Date().toISOString() })],
+      hasNextPage: false,
+    });
+    client.listCommitsPage.mockResolvedValue(emptyCommitsPage());
+
+    const result = await raw.poll(baseConnection());
+
+    expect(connections.setSyncCursors).not.toHaveBeenCalled();
+    expect(result.cursors).toMatchObject({ prBackfillDone: true });
   });
 
   it('backfills PRs newer than the floor and stops at the floor, tagging mode=backfill', async () => {
@@ -1262,7 +1282,10 @@ describe('GithubCollector.poll — repo identity (ADR-0015)', () => {
     const secrets = {
       resolve: jest.fn().mockResolvedValue('tok'),
     } as unknown as jest.Mocked<SecretsService>;
-    collector = new GithubCollector(client, connections, secrets, audit);
+    collector = persistCursorsLikeScheduler(
+      new GithubCollector(client, connections, secrets, audit),
+      connections,
+    );
   });
 
   it('stores the repo id the first time it is seen', async () => {
@@ -1346,12 +1369,15 @@ describe('GithubCollector.poll — repo identity (ADR-0015)', () => {
       const secrets = {
         resolve: jest.fn().mockResolvedValue('tok'),
       } as unknown as jest.Mocked<SecretsService>;
-      collector = new GithubCollector(
-        client,
+      collector = persistCursorsLikeScheduler(
+        new GithubCollector(
+          client,
+          connections,
+          secrets,
+          audit,
+          lifecycle as never,
+        ),
         connections,
-        secrets,
-        audit,
-        lifecycle as never,
       );
       client.getRepoIdentity.mockResolvedValue({ failure: 'not_found' });
     });
@@ -1565,7 +1591,10 @@ describe('GithubCollector.poll — collection mode changes', () => {
 
   it('restarts a REST-cursored backfill from page 1 when GraphQL takes over', async () => {
     const client = clientFor('graphql');
-    const collector = new GithubCollector(client, connections, secrets);
+    const collector = persistCursorsLikeScheduler(
+      new GithubCollector(client, connections, secrets),
+      connections,
+    );
     const connection = baseConnection({
       // Mid-backfill under REST: page 4, ten items in.
       syncCursors: { prPage: 4, prPageOffset: 10, cursorMode: 'rest' },
@@ -1581,7 +1610,10 @@ describe('GithubCollector.poll — collection mode changes', () => {
 
   it('resumes normally when the persisted cursors match the live transport', async () => {
     const client = clientFor('graphql');
-    const collector = new GithubCollector(client, connections, secrets);
+    const collector = persistCursorsLikeScheduler(
+      new GithubCollector(client, connections, secrets),
+      connections,
+    );
     const connection = baseConnection({
       syncCursors: {
         prPage: 4,
@@ -1600,7 +1632,10 @@ describe('GithubCollector.poll — collection mode changes', () => {
 
   it('treats cursors with no recorded mode as REST, the only transport that wrote them before', async () => {
     const client = clientFor('rest');
-    const collector = new GithubCollector(client, connections, secrets);
+    const collector = persistCursorsLikeScheduler(
+      new GithubCollector(client, connections, secrets),
+      connections,
+    );
     const connection = baseConnection({
       // Written before cursorMode existed — must NOT be read as a mode switch.
       syncCursors: { prPage: 6 },
@@ -1618,7 +1653,10 @@ describe('GithubCollector.poll — collection mode changes', () => {
       hasNextPage: true,
       endCursor: 'CUR9',
     } as GithubPage<GithubPull>);
-    const collector = new GithubCollector(client, connections, secrets);
+    const collector = persistCursorsLikeScheduler(
+      new GithubCollector(client, connections, secrets),
+      connections,
+    );
 
     await collector.poll(baseConnection({ syncCursors: {} }));
 
@@ -1638,7 +1676,10 @@ describe('GithubCollector.poll — collection mode changes', () => {
       hasNextPage: false,
       failed: true,
     } as GithubPage<GithubPull>);
-    const collector = new GithubCollector(client, connections, secrets);
+    const collector = persistCursorsLikeScheduler(
+      new GithubCollector(client, connections, secrets),
+      connections,
+    );
     const connection = baseConnection({
       syncCursors: { prPage: 4, cursorMode: 'rest' },
     });

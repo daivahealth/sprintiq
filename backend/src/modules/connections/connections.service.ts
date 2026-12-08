@@ -722,6 +722,28 @@ export class ConnectionsService {
     };
   }
 
+  /**
+   * Replaces the cursor state only if it is still `expected` — what it was
+   * when the pass started. The scheduler saves a pass's cursors after the
+   * whole pass is ingested (api/README.md §12 #76); an admin re-backfill,
+   * re-scope or manual rewind that reset them in the meantime must win, not be
+   * overwritten by the stale pass. Returns whether the write landed.
+   */
+  async setSyncCursorsIfUnchanged(
+    id: string,
+    expected: Record<string, unknown>,
+    cursors: Record<string, unknown>,
+  ): Promise<boolean> {
+    const { count } = await this.prisma.connection.updateMany({
+      where: {
+        id,
+        syncCursors: { equals: expected as Prisma.InputJsonValue },
+      },
+      data: { syncCursors: cursors as Prisma.InputJsonValue },
+    });
+    return count === 1;
+  }
+
   /** Replaces the connection's cursor state — the collector owns cursor shape/keys. */
   async setSyncCursors(
     id: string,

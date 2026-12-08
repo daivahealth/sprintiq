@@ -26,6 +26,25 @@ export type PollSkipReason =
 /** What one `poll()` pass established, beyond the events it collected. */
 export interface PollResult {
   envelopes: CanonicalEnvelope[];
+  /**
+   * The connection's sync cursors as they stand after this pass. A collector
+   * RETURNS them and never saves them itself: the scheduler persists them
+   * only once every envelope in `envelopes` has been ingested. Saved first, a
+   * process dying mid-ingestion would leave the cursor past events that were
+   * never stored — permanently lost, since no later pass asks for them again
+   * (2026-12-01, api/README.md §12 #76). Saved after, the same crash means the
+   * next pass re-reads the range and ingestion's idempotency keys drop what
+   * was already stored: at-least-once collection, effectively-once storage.
+   * Omitted when the pass has nothing to advance.
+   */
+  cursors?: Record<string, unknown>;
+  /**
+   * The one-time historical backfill is now complete. Like `cursors`, recorded
+   * by the scheduler only once those cursors are saved: written earlier, a
+   * crash or a concurrent reset would leave a connection marked complete that
+   * never walked its history.
+   */
+  backfillComplete?: boolean;
   /** Set when the pass never reached the source — the connection was NOT synced. */
   skipped?: PollSkipReason;
   /**

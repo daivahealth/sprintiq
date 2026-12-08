@@ -19,6 +19,7 @@ describe('BackfillSchedulerService', () => {
   let storyDates: jest.Mocked<JiraStoryDateReconcilerService>;
   let sprints: jest.Mocked<JiraSprintReconcilerService>;
   let worklogs: jest.Mocked<JiraWorklogReconcilerService>;
+  let ingestion: { recoverStuck: jest.Mock };
   let service: BackfillSchedulerService;
 
   beforeEach(() => {
@@ -64,6 +65,14 @@ describe('BackfillSchedulerService', () => {
         rateLimited: false,
       }),
     } as unknown as jest.Mocked<JiraWorklogReconcilerService>;
+    ingestion = {
+      recoverStuck: jest.fn().mockResolvedValue({
+        replayed: 0,
+        superseded: 0,
+        stillFailing: 0,
+        unknownType: 0,
+      }),
+    };
     service = new BackfillSchedulerService(
       prisma as unknown as PrismaService,
       reviews,
@@ -73,7 +82,38 @@ describe('BackfillSchedulerService', () => {
       storyDates,
       sprints,
       worklogs,
+      ingestion as never,
     );
+  });
+
+  it('recovers stuck raw events for every tenant, even while both sources are cooling down (§12 #76)', async () => {
+    prisma.tenant.findMany.mockResolvedValue([
+      { id: 'tenant-a' },
+      { id: 'tenant-b' },
+    ]);
+    // Exhaust GitHub's quota on the first tick: the second tick is in cooldown.
+    reviews.reconcile.mockResolvedValue({
+      ...idle,
+      reviewsWritten: 0,
+      remaining: 1,
+      rateLimited: true,
+      resumeAt: new Date(Date.now() + 600_000),
+    });
+
+    await service.tick();
+    await service.tick();
+
+    expect(ingestion.recoverStuck).toHaveBeenCalledWith('tenant-a');
+    expect(ingestion.recoverStuck).toHaveBeenCalledWith('tenant-b');
+    expect(ingestion.recoverStuck).toHaveBeenCalledTimes(4);
+  });
+
+  it('still runs every reconciler when stuck-event recovery throws', async () => {
+    ingestion.recoverStuck.mockRejectedValue(new Error('db blip'));
+    await service.tick();
+    expect(storyDates.reconcile).toHaveBeenCalledWith('tenant-a');
+    expect(worklogs.reconcile).toHaveBeenCalledWith('tenant-a');
+    expect(reviews.reconcile).toHaveBeenCalledWith('tenant-a');
   });
 
   it('advances every reconciler for every tenant', async () => {

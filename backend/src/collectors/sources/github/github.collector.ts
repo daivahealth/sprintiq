@@ -478,10 +478,10 @@ export class GithubCollector extends BaseSourceCollector {
       failed = failed || (commitResult.failed ?? false);
     }
 
-    await this.connections.setSyncCursors(
-      connection.id,
-      cursors as unknown as Record<string, unknown>,
-    );
+    // The cursors are returned with the envelopes, not saved here: the
+    // scheduler persists them only after every envelope has been ingested
+    // (`PollResult.cursors`, api/README.md §12 #76), so a process that dies
+    // mid-ingestion re-reads this range next pass instead of skipping it.
     await this.connections.setRateLimitState(
       connection.id,
       rateLimitedUntil ? { resetAt: rateLimitedUntil.toISOString() } : {},
@@ -503,20 +503,15 @@ export class GithubCollector extends BaseSourceCollector {
         : null,
     );
 
-    // Checked against the PERSISTED flag (not an in-memory before/after cursor
-    // snapshot) so this self-heals connections that already reached poll mode
-    // before backfillCompletedAt tracking existed — an in-memory transition
-    // check would only ever fire once, at the moment the DB column was added,
-    // and permanently miss any connection already past that point by then.
-    const isNowFullyBackfilled = Boolean(
-      cursors.prBackfillDone && cursors.commitsCursor,
-    );
-    if (isNowFullyBackfilled && !connection.backfillCompletedAt) {
-      await this.connections.setBackfillCompletedAt(connection.id);
-    }
-
     return {
       envelopes,
+      cursors: cursors as unknown as Record<string, unknown>,
+      // Recorded by the scheduler once the cursors are saved (§12 #76), against
+      // the PERSISTED flag — so connections that reached poll mode before
+      // backfillCompletedAt tracking existed still self-heal.
+      backfillComplete: Boolean(
+        cursors.prBackfillDone && cursors.commitsCursor,
+      ),
       // Surfaced, not just logged onto the connection's health: without this
       // the scheduler records a pass GitHub refused outright as a successful
       // zero-event sync and stamps `lastSyncAt` (§12 #29).

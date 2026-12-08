@@ -55,6 +55,7 @@ describe('CollectorSchedulerService', () => {
       findActiveBySource: jest.fn().mockResolvedValue([]),
       touchSync: jest.fn().mockResolvedValue(undefined),
       setCollectedRange: jest.fn().mockResolvedValue(undefined),
+      setSyncCursors: jest.fn().mockResolvedValue(undefined),
     } as unknown as jest.Mocked<ConnectionsService>;
     registry = {
       get: jest.fn().mockReturnValue(collector),
@@ -438,6 +439,204 @@ describe('CollectorSchedulerService', () => {
 
     expect(ingestion.ingest).toHaveBeenCalledTimes(1);
     expect(connections.touchSync).not.toHaveBeenCalled();
+  });
+
+  // At-least-once collection (api/README.md §12 #76). On 2026-12-01 a process
+  // died 28 s into ingesting a Jira catch-up pass whose cursor the collector
+  // had already saved; every issue and worklog set after the crash point was
+  // lost for good. The cursor may only move once everything is stored.
+  describe('sync cursors', () => {
+    const envelope = (id: string) => ({ idempotencyKey: id }) as never;
+    const START = { updatedCursor: '2026-12-01T06:00:00.000Z' };
+
+    beforeEach(() => {
+      connections.setSyncCursorsIfUnchanged = jest
+        .fn()
+        .mockResolvedValue(true) as never;
+      connections.setSyncHealth = jest
+        .fn()
+        .mockResolvedValue(undefined) as never;
+      connections.setBackfillCompletedAt = jest
+        .fn()
+        .mockResolvedValue(undefined) as never;
+    });
+
+    it('saves the cursors a pass returns only after every envelope is ingested, against the cursors it started from', async () => {
+      const order: string[] = [];
+      connections.findActiveBySource.mockResolvedValue([
+        connection({ syncCursors: START }),
+      ]);
+      collector.poll.mockResolvedValue({
+        envelopes: [envelope('a'), envelope('b')],
+        cursors: { updatedCursor: '2026-12-01T09:10:00.000Z' },
+      });
+      ingestion.ingest.mockImplementation(
+        async (_t: string, e: { idempotencyKey: string }) => {
+          order.push(`ingest:${e.idempotencyKey}`);
+          return { status: 'accepted', eventId: e.idempotencyKey };
+        },
+      );
+      (connections.setSyncCursorsIfUnchanged as jest.Mock).mockImplementation(
+        async () => {
+          order.push('cursors');
+          return true;
+        },
+      );
+
+      await service.tickGithub();
+
+      expect(connections.setSyncCursorsIfUnchanged).toHaveBeenCalledWith(
+        'conn_1',
+        START,
+        { updatedCursor: '2026-12-01T09:10:00.000Z' },
+      );
+      expect(order).toEqual(['ingest:a', 'ingest:b', 'cursors']);
+      expect(connections.setSyncCursors).not.toHaveBeenCalled();
+    });
+
+    it('lets a reset made during the pass win: no cursor, coverage or backfill-complete written over it', async () => {
+      // An admin re-backfill (or the 1 Dec rewind) landed while this pass was
+      // ingesting; the stale pass must not restore the old cursors.
+      connections.findActiveBySource.mockResolvedValue([
+        connection({ syncCursors: START }),
+      ]);
+      collector.poll.mockResolvedValue({
+        envelopes: [envelope('a')],
+        cursors: { updatedCursor: '2026-12-01T09:10:00.000Z' },
+        backfillComplete: true,
+        collectedThroughAt: new Date('2026-12-01T09:10:00.000Z'),
+      });
+      (connections.setSyncCursorsIfUnchanged as jest.Mock).mockResolvedValue(
+        false,
+      );
+
+      await service.tickGithub();
+
+      expect(connections.setCollectedRange).not.toHaveBeenCalled();
+      expect(connections.setBackfillCompletedAt).not.toHaveBeenCalled();
+    });
+
+    it('records backfill-complete only after the cursors that justify it are saved', async () => {
+      connections.findActiveBySource.mockResolvedValue([connection()]);
+      collector.poll.mockResolvedValue({
+        envelopes: [],
+        cursors: { updatedCursor: 'x' },
+        backfillComplete: true,
+      });
+
+      await service.tickGithub();
+
+      expect(connections.setBackfillCompletedAt).toHaveBeenCalledWith('conn_1');
+    });
+
+    it('leaves the cursor where it was when ingestion dies partway, noting the failing event', async () => {
+      connections.findActiveBySource.mockResolvedValue([
+        connection({ syncCursors: START }),
+      ]);
+      collector.poll.mockResolvedValue({
+        envelopes: [envelope('a'), envelope('b'), envelope('c')],
+        cursors: { updatedCursor: '2026-12-01T09:10:00.000Z' },
+      });
+      ingestion.ingest
+        .mockResolvedValueOnce({ status: 'accepted', eventId: 'a' })
+        .mockRejectedValueOnce(new Error('connection terminated'));
+
+      await service.tickGithub();
+
+      expect(ingestion.ingest).toHaveBeenCalledTimes(2);
+      // Only the failure note is written — the cursor itself stays put.
+      expect(connections.setSyncCursorsIfUnchanged).toHaveBeenCalledTimes(1);
+      expect(connections.setSyncCursorsIfUnchanged).toHaveBeenCalledWith(
+        'conn_1',
+        START,
+        { ...START, ingestFailure: { key: 'b', attempts: 1 } },
+      );
+      expect(connections.touchSync).not.toHaveBeenCalled();
+      expect(prisma.connectionSyncRun.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: 'error' }),
+        }),
+      );
+    });
+
+    it('skips an event that failed to store on 3 passes running, reports it, and moves on', async () => {
+      // A NUL byte or an oversize payload fails the same way every pass;
+      // without a bound it would stall the whole connection for good.
+      const prior = { ...START, ingestFailure: { key: 'b', attempts: 2 } };
+      connections.findActiveBySource.mockResolvedValue([
+        connection({ syncCursors: prior }),
+      ]);
+      collector.poll.mockResolvedValue({
+        envelopes: [envelope('a'), envelope('b'), envelope('c')],
+        cursors: { ...prior, updatedCursor: '2026-12-01T09:10:00.000Z' },
+      });
+      ingestion.ingest
+        .mockResolvedValueOnce({ status: 'accepted', eventId: 'a' })
+        .mockRejectedValueOnce(new Error('unsupported Unicode escape'))
+        .mockResolvedValueOnce({ status: 'accepted', eventId: 'c' });
+
+      await service.tickGithub();
+
+      expect(ingestion.ingest).toHaveBeenCalledTimes(3);
+      expect(connections.setSyncCursorsIfUnchanged).toHaveBeenCalledWith(
+        'conn_1',
+        prior,
+        { updatedCursor: '2026-12-01T09:10:00.000Z' },
+      );
+      expect(connections.setSyncHealth).toHaveBeenCalledWith(
+        'conn_1',
+        expect.stringMatching(/Skipped 1 event.*\bb\b/),
+      );
+    });
+
+    it('counts attempts per event — a different event failing starts again at 1', async () => {
+      const prior = { ...START, ingestFailure: { key: 'b', attempts: 2 } };
+      connections.findActiveBySource.mockResolvedValue([
+        connection({ syncCursors: prior }),
+      ]);
+      collector.poll.mockResolvedValue({
+        envelopes: [envelope('z')],
+        cursors: prior,
+      });
+      ingestion.ingest.mockRejectedValueOnce(new Error('blip'));
+
+      await service.tickGithub();
+
+      expect(connections.setSyncCursorsIfUnchanged).toHaveBeenCalledWith(
+        'conn_1',
+        prior,
+        { ...prior, ingestFailure: { key: 'z', attempts: 1 } },
+      );
+    });
+
+    it('saves no cursors for a pass that returns none', async () => {
+      connections.findActiveBySource.mockResolvedValue([connection()]);
+      collector.poll.mockResolvedValue({ envelopes: [envelope('a')] });
+
+      await service.tickGithub();
+
+      expect(connections.setSyncCursorsIfUnchanged).not.toHaveBeenCalled();
+    });
+
+    it('saves the cursors of a pass the source refused partway, after storing what it did collect', async () => {
+      // A refused pass still advances what it legitimately walked (a resume
+      // token, say); only `lastSyncAt` is withheld.
+      connections.findActiveBySource.mockResolvedValue([connection()]);
+      collector.poll.mockResolvedValue({
+        envelopes: [envelope('a')],
+        cursors: { resumePageToken: 't' },
+        failed: true,
+      });
+
+      await service.tickGithub();
+
+      expect(connections.setSyncCursorsIfUnchanged).toHaveBeenCalledWith(
+        'conn_1',
+        {},
+        { resumePageToken: 't' },
+      );
+      expect(connections.touchSync).not.toHaveBeenCalled();
+    });
   });
 
   it('persists the completeness watermark a successful pass reports', async () => {

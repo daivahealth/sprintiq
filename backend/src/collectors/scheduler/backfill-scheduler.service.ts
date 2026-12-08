@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../../database/prisma.service';
+import { IngestionService } from '../ingestion/ingestion.service';
 import { GithubCommitMessageReconcilerService } from '../sources/github/github-commit-message-reconciler.service';
 import { GithubPrCommitBackfillService } from '../sources/github/github-pr-commit-backfill.service';
 import { GithubPrReconcilerService } from '../sources/github/github-pr-reconciler.service';
@@ -66,6 +67,7 @@ export class BackfillSchedulerService {
     private readonly storyDates: JiraStoryDateReconcilerService,
     private readonly sprints: JiraSprintReconcilerService,
     private readonly worklogs: JiraWorklogReconcilerService,
+    private readonly ingestion: IngestionService,
   ) {}
 
   @Cron(CronExpression.EVERY_10_MINUTES)
@@ -96,6 +98,21 @@ export class BackfillSchedulerService {
    * heroic pass.
    */
   private async runTenant(tenantId: string): Promise<void> {
+    // Before any source: raw events stored but never processed (a process
+    // that died mid-ingestion, a projector that threw). It calls no source, so
+    // no cooldown can starve it — and these are events no source will send
+    // again (api/README.md §12 #76).
+    // Guarded: a failure here must not skip every reconciler below.
+    try {
+      await this.ingestion.recoverStuck(tenantId);
+    } catch (error) {
+      this.logger.error(
+        `Stuck raw-event recovery failed for tenant ${tenantId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+
     // Jira first, and independent of GitHub's quota entirely — different
     // credential, different limit, and no way for this reconciler to report a
     // cooldown of its own.

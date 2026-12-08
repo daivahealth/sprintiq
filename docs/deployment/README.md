@@ -211,7 +211,7 @@ Each GitHub organisation is its own `github` configuration row (`github/default`
 
 ### 6.2 Scheduled pollers
 - Run in `worker` on the NestJS Scheduler. Redis leader election is the target, not the current state (see §4): today each job that must fire once guards itself in the database.
-- **Per-connection cursors** (BC-0 `sync_cursors`) advance each poll; **rate-limit budgets** (Redis) prevent tripping source API limits; **backoff** on 429/secondary limits.
+- **Per-connection cursors** (BC-0 `sync_cursors`) advance each poll — saved by the scheduler only after the pass's events are all ingested, so a crash mid-ingestion re-reads rather than skips (api/README.md §12 #76); **rate-limit budgets** (Redis) prevent tripping source API limits; **backoff** on 429/secondary limits.
 - **Cadence defaults:** high-churn entities (issues/PRs) minutes→hourly; full inventory (projects/repos) daily; reconciliation sweeps periodic. Stagger across tenants/connections to smooth load.
 - **Backfill** on new connections runs as bounded, resumable paginated jobs.
 

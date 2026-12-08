@@ -203,11 +203,17 @@ export class CodeService implements OnModuleInit {
       baseBranch: p.baseBranch ?? null,
       state: p.state,
       authorLogin: p.authorLogin ?? null,
-      additions: p.additions ?? 0,
-      deletions: p.deletions ?? 0,
-      changedFiles: p.changedFiles ?? 0,
       openedAt: toDate(p.openedAt),
       mergedAt: toDate(p.mergedAt),
+    };
+    // Line stats come from the PR detail call, or straight from the PR-stats
+    // reconciler. Only an event that carries them may write them on update: a
+    // list-only or replayed event (api/README.md §12 #76) writing 0 would erase
+    // stats it never saw. A new row starts at 0, as before.
+    const statFields = {
+      ...(p.additions !== undefined ? { additions: p.additions } : {}),
+      ...(p.deletions !== undefined ? { deletions: p.deletions } : {}),
+      ...(p.changedFiles !== undefined ? { changedFiles: p.changedFiles } : {}),
     };
 
     // Review-derived fields follow the reviews themselves: an event that
@@ -250,11 +256,16 @@ export class CodeService implements OnModuleInit {
         externalNumber: p.externalNumber,
         commitMessages: commitMessages ?? [],
         ...fields,
+        additions: 0,
+        deletions: 0,
+        changedFiles: 0,
+        ...statFields,
         ...reviewFields,
         ...mergedByField,
       },
       update: {
         ...fields,
+        ...statFields,
         ...reviewFields,
         ...mergedByField,
         ...(commitMessages ? { commitMessages } : {}),

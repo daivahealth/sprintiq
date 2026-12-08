@@ -413,10 +413,12 @@ export class JiraCollector extends BaseSourceCollector {
       cursors.resumePageToken = pageToken; // budget exhausted — resume next tick
     }
 
-    await this.connections.setSyncCursors(
-      connection.id,
-      cursors as unknown as Record<string, unknown>,
-    );
+    // The cursors are RETURNED, not saved: the scheduler persists them only
+    // after every envelope above has been ingested (`PollResult.cursors`).
+    // Saving them here — before ingestion — is how a process that died
+    // mid-ingestion on 2026-12-01 lost every issue and worklog set updated
+    // after the crash point: the cursor had already moved past them, so no
+    // later pass fetched them again (api/README.md §12 #76).
     await this.connections.setRateLimitState(
       connection.id,
       rateLimitedUntil ? { resetAt: rateLimitedUntil.toISOString() } : {},
@@ -424,21 +426,17 @@ export class JiraCollector extends BaseSourceCollector {
     // Cleared on a clean pass so a connection recovers by itself.
     await this.connections.setSyncHealth(connection.id, passFailure ?? null);
 
-    // Checked against the PERSISTED flag (not an in-memory before/after cursor
-    // snapshot) so this self-heals connections that already reached poll mode
-    // before backfillCompletedAt tracking existed — an in-memory transition
-    // check would only ever fire once, at the moment the DB column was added,
-    // and permanently miss any connection already past that point by then.
-    if (cursors.updatedCursor && !connection.backfillCompletedAt) {
-      await this.connections.setBackfillCompletedAt(connection.id);
-    }
-
     // `updatedCursor` is only ever advanced by a pass that ran to completion
     // (`passComplete`) — a budget-exhausted or rate-limited tick leaves it at
     // the previous value. That is exactly the "complete through" guarantee, so
     // it can be reported as one directly.
     return {
       envelopes,
+      cursors: cursors as unknown as Record<string, unknown>,
+      // Recorded by the scheduler once the cursors are saved (§12 #76); the
+      // scheduler checks the PERSISTED flag, so connections that reached poll
+      // mode before backfillCompletedAt tracking existed still self-heal.
+      backfillComplete: Boolean(cursors.updatedCursor),
       // Same reason as the GitHub collector: a search Jira rejected must not
       // be recorded as a successful sync (§12 #29).
       failed: passFailure ? true : undefined,
