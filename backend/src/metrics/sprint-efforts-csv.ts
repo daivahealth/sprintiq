@@ -30,8 +30,7 @@ const MATCH_LABEL: Record<PersonMatchStatus, string> = {
 };
 
 const GAP_NOTE: Partial<Record<PersonMatchStatus, string>> = {
-  unmatched:
-    'No Jira account matches this name — pin one on the People tab.',
+  unmatched: 'No Jira account matches this name — pin one on the People tab.',
   ambiguous:
     'More than one Jira account has this name — pin the right one on the People tab.',
   conflict:
@@ -54,9 +53,7 @@ export interface EffortsCsvContext {
  */
 export function effortsCsv(view: EffortsView, ctx: EffortsCsvContext): string {
   const lines: string[] = [];
-  lines.push(
-    csvRow(['Person', 'Jira match', ...view.days, 'Note']),
-  );
+  lines.push(csvRow(['Person', 'Jira match', ...view.days, 'Note']));
   for (const row of view.rows) {
     const series = row.effortSeconds;
     const cells: Cell[] = [row.displayName, MATCH_LABEL[row.status]];

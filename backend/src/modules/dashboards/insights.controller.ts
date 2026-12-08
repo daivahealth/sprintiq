@@ -617,7 +617,10 @@ export class InsightsController {
     if (!view) {
       throw new NotFoundException('Sprint not found.');
     }
-    const days = { from: view.days[0] ?? null, to: view.days[view.days.length - 1] ?? null };
+    const days = {
+      from: view.days[0] ?? null,
+      to: view.days[view.days.length - 1] ?? null,
+    };
     await this.audit.recordStrict({
       tenantId: user.tenantId,
       actorType: 'user',

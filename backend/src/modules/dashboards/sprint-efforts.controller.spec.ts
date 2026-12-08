@@ -1,7 +1,4 @@
-import {
-  NotFoundException,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { Role } from '../../common/auth/role.enum';
 import { ROLES_KEY } from '../../common/auth/roles.decorator';
 import { InsightsController } from './insights.controller';
@@ -137,7 +134,12 @@ describe('InsightsController.sprintEfforts', () => {
 
     it('passes explicit IST day bounds through', async () => {
       const { controller, detail } = setup(csvView);
-      await controller.sprintEffortsExport(user, '42', '2026-11-17', '2026-11-18');
+      await controller.sprintEffortsExport(
+        user,
+        '42',
+        '2026-11-17',
+        '2026-11-18',
+      );
       expect(detail.efforts).toHaveBeenCalledWith(
         '42',
         [],

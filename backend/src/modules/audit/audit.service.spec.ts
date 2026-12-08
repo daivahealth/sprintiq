@@ -27,7 +27,9 @@ describe('AuditService', () => {
 
   it('recordStrict rejects a failed write', async () => {
     const create = jest.fn().mockRejectedValue(new Error('db down'));
-    await expect(service(create).recordStrict(entry)).rejects.toThrow('db down');
+    await expect(service(create).recordStrict(entry)).rejects.toThrow(
+      'db down',
+    );
   });
 
   it('both write the same row', async () => {
@@ -40,6 +42,10 @@ describe('AuditService', () => {
       return rest;
     });
     expect(a).toEqual(b);
-    expect(a).toMatchObject({ tenantId: 't1', action: entry.action, metadata: { format: 'csv' } });
+    expect(a).toMatchObject({
+      tenantId: 't1',
+      action: entry.action,
+      metadata: { format: 'csv' },
+    });
   });
 });
