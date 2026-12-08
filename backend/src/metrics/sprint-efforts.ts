@@ -38,6 +38,11 @@ export interface EffortsView {
   /** Same meaning and unit as `CheckInsView.sprintFrom`/`sprintTo`. */
   sprintFrom: string | null;
   sprintTo: string | null;
+  /**
+   * The sprint's Jira name — set by `SprintHealthDetailService#efforts`, not
+   * by `buildEfforts`. Named in the CSV export (2026-12-08).
+   */
+  sprintName?: string | null;
   /** `EFFORTS_RULE_TEXT` — displayed with the figures (ADR-0014). */
   rule: string;
   roster: {

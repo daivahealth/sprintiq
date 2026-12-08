@@ -814,6 +814,8 @@ export interface EffortsView {
   /** Same unit and meaning as `CheckInsView.sprintFrom`/`sprintTo`. */
   sprintFrom: string | null;
   sprintTo: string | null;
+  /** The sprint's Jira name (2026-12-08; named in the CSV export). */
+  sprintName?: string | null;
   /** The rule the figures are computed from — displayed with them (ADR-0014). */
   rule: string;
   roster: {
