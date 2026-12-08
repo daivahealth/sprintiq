@@ -7,6 +7,7 @@ import { GithubClient } from './github.client';
 import { GithubCollector } from './github.collector';
 import { GithubGraphqlClient } from './github-graphql.client';
 import type { GithubSourceClient } from './github-source-client';
+import { persistCursorsLikeScheduler } from '../../framework/persist-poll-cursors.fakes';
 
 /**
  * End-to-end harvest of a PR's commits, through the REAL transport clients
@@ -326,7 +327,10 @@ describe.each([
       resolve: jest.fn().mockResolvedValue('tok'),
     } as unknown as jest.Mocked<SecretsService>;
     client = makeClient();
-    collector = new GithubCollector(client, connections, secrets);
+    collector = persistCursorsLikeScheduler(
+      new GithubCollector(client, connections, secrets),
+      connections,
+    );
   });
 
   afterEach(() => {

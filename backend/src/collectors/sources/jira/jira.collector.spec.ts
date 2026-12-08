@@ -4,6 +4,7 @@ import { ConnectionsService } from '../../../modules/connections/connections.ser
 import { CanonicalEnvelope } from '../../ingestion/canonical-envelope';
 import { JiraClient, JiraSearchIssue } from './jira.client';
 import { JiraCollector } from './jira.collector';
+import { persistCursorsLikeScheduler } from '../../framework/persist-poll-cursors.fakes';
 
 function baseConnection(overrides: Partial<Connection> = {}): Connection {
   return {
@@ -78,7 +79,10 @@ describe('JiraCollector.poll', () => {
     secrets = {
       resolve: jest.fn().mockResolvedValue('tok'),
     } as unknown as jest.Mocked<SecretsService>;
-    collector = new JiraCollector(client, connections, secrets);
+    collector = persistCursorsLikeScheduler(
+      new JiraCollector(client, connections, secrets),
+      connections,
+    );
   });
 
   afterEach(() => {
@@ -158,6 +162,23 @@ describe('JiraCollector.poll', () => {
     ];
     expect(cursors.updatedCursor).toBe('2026-06-02T00:00:00.000Z');
     expect(cursors.resumePageToken).toBeUndefined();
+  });
+
+  it('returns its cursors and never saves them itself — the scheduler saves them after ingestion (§12 #76)', async () => {
+    // Unwrapped: what `poll()` itself does. Saving here, before ingestion, is
+    // what lost every issue and worklog set after the crash point on
+    // 2026-12-01 — the cursor had already moved past them.
+    const raw = new JiraCollector(client, connections, secrets);
+    client.searchIssues.mockResolvedValue({
+      issues: [issue('PAY-1', { updated: '2026-06-02T00:00:00.000Z' })],
+    });
+
+    const result = await raw.poll(baseConnection());
+
+    expect(connections.setSyncCursors).not.toHaveBeenCalled();
+    expect(result.cursors).toMatchObject({
+      updatedCursor: '2026-06-02T00:00:00.000Z',
+    });
   });
 
   it('resumes a paged backfill from resumePageToken across ticks', async () => {

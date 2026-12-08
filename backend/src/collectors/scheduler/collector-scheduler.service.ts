@@ -42,6 +42,18 @@ import { IngestionService } from '../ingestion/ingestion.service';
 const SWEEP_STALE_AFTER_MS = 45 * 60_000;
 
 /**
+ * Passes running an event may fail to store before it is skipped (and
+ * reported) so it cannot stall its connection's cursor for good (§12 #76).
+ */
+const POISON_ATTEMPTS = 3;
+
+/**
+ * Reserved `syncCursors` key, written only by the scheduler: the event the
+ * last pass failed to store, and how many passes running it has failed.
+ */
+const INGEST_FAILURE_KEY = 'ingestFailure';
+
+/**
  * Hour (IST) at which the day-close pass runs. Default 22:00 — late enough to
  * capture the working day, with roughly two hours of headroom for an org-scale
  * sweep to actually finish before the date rolls over. Tunable per deployment,
@@ -268,10 +280,18 @@ export class CollectorSchedulerService {
         },
       });
       try {
+        // What the cursors were when this pass started — the late save below
+        // only lands if they are still that (api/README.md §12 #76).
+        const startCursors = (connection.syncCursors ?? {}) as Record<
+          string,
+          unknown
+        >;
         const {
           envelopes,
+          cursors,
           skipped,
           failed,
+          backfillComplete,
           collectedThroughAt,
           collectedBackTo,
         } = await collector.poll(connection, options);
@@ -294,14 +314,72 @@ export class CollectorSchedulerService {
         }
 
         let ingested = 0;
+        const priorFailure = startCursors[INGEST_FAILURE_KEY] as
+          { key: string; attempts: number } | undefined;
+        const poisoned: string[] = [];
         for (const envelope of envelopes) {
-          const result = await this.ingestion.ingest(
-            connection.tenantId,
-            envelope,
-          );
+          let result;
+          try {
+            result = await this.ingestion.ingest(connection.tenantId, envelope);
+          } catch (err) {
+            // A crash or a database blip: stop here and keep the cursor, so
+            // the next pass re-reads this range. But an event that fails the
+            // same way every pass would then stall the connection for good,
+            // so after `POISON_ATTEMPTS` passes running it is skipped — and
+            // reported, never silently.
+            const key = envelope.idempotencyKey;
+            const attempts =
+              priorFailure?.key === key ? priorFailure.attempts + 1 : 1;
+            if (attempts < POISON_ATTEMPTS) {
+              await this.connections.setSyncCursorsIfUnchanged(
+                connection.id,
+                startCursors,
+                { ...startCursors, [INGEST_FAILURE_KEY]: { key, attempts } },
+              );
+              throw err;
+            }
+            this.logger.error(
+              `skipping event ${key} for connection ${connection.id} after ${attempts} failed attempts: ${(err as Error).message}`,
+            );
+            poisoned.push(key);
+            continue;
+          }
           if (result.status === 'accepted') {
             ingested++;
           }
+        }
+        // Only now — every envelope stored — may the cursor move past them.
+        // An ingest that throws above skips this, so the next pass re-reads
+        // the same range (`PollResult.cursors`, api/README.md §12 #76). A
+        // compare-and-set: if an admin re-backfill, a re-scope or a manual
+        // rewind reset the cursors while this pass ingested, the reset wins.
+        let cursorsSaved = true;
+        if (cursors) {
+          const next = { ...cursors };
+          delete next[INGEST_FAILURE_KEY];
+          cursorsSaved = await this.connections.setSyncCursorsIfUnchanged(
+            connection.id,
+            startCursors,
+            next,
+          );
+          if (!cursorsSaved) {
+            this.logger.warn(
+              `cursors for connection ${connection.id} were reset during this pass — keeping the reset`,
+            );
+          }
+        }
+        if (poisoned.length > 0) {
+          await this.connections.setSyncHealth(
+            connection.id,
+            `Skipped ${poisoned.length} event(s) that failed to store on ${POISON_ATTEMPTS} passes running: ${poisoned.slice(0, 3).join(', ')}. See the collector log.`,
+          );
+        }
+        if (
+          cursorsSaved &&
+          backfillComplete &&
+          !connection.backfillCompletedAt
+        ) {
+          await this.connections.setBackfillCompletedAt(connection.id);
         }
         // A pass the source REFUSED is not a sync, even though it reached the
         // source and may have collected something before the refusal. Its
@@ -313,8 +391,9 @@ export class CollectorSchedulerService {
           await this.connections.touchSync(connection.id);
           // Only what the pass actually established. A mid-backfill pass may
           // report one bound and not the other, and inventing the missing one
-          // would claim coverage the collector never reached.
-          if (collectedThroughAt || collectedBackTo) {
+          // would claim coverage the collector never reached. Nor after a
+          // concurrent reset: that cleared the range on purpose.
+          if (cursorsSaved && (collectedThroughAt || collectedBackTo)) {
             await this.connections.setCollectedRange(connection.id, {
               throughAt: collectedThroughAt,
               backTo: collectedBackTo,

@@ -104,6 +104,41 @@ describe('CodeService — PR commit messages', () => {
     expect(arg.update).not.toHaveProperty('commitMessages');
     expect(arg.create.commitMessages).toEqual([]);
   });
+
+  it('never overwrites stored line stats with zeros from an event that did not carry them', async () => {
+    // Stats come from the PR detail call (or the PR-stats reconciler, which
+    // writes them directly). A replayed or list-only event without them must
+    // leave them alone (api/README.md §12 #76) — writing 0 erased them for good.
+    const { upsert, handle } = setup();
+
+    await handle(prEvent({}));
+
+    const arg = upsert.mock.calls[0][0] as {
+      create: Record<string, unknown>;
+      update: Record<string, unknown>;
+    };
+    expect(arg.update).not.toHaveProperty('additions');
+    expect(arg.update).not.toHaveProperty('deletions');
+    expect(arg.update).not.toHaveProperty('changedFiles');
+    expect(arg.create).toMatchObject({
+      additions: 0,
+      deletions: 0,
+      changedFiles: 0,
+    });
+  });
+
+  it('writes line stats an event does carry', async () => {
+    const { upsert, handle } = setup();
+    await handle(prEvent({ additions: 12, deletions: 3, changedFiles: 2 }));
+    const arg = upsert.mock.calls[0][0] as {
+      update: Record<string, unknown>;
+    };
+    expect(arg.update).toMatchObject({
+      additions: 12,
+      deletions: 3,
+      changedFiles: 2,
+    });
+  });
 });
 
 describe('CodeService — commit parent count', () => {
