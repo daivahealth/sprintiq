@@ -33,6 +33,7 @@ describe('SprintHealthDetailService.efforts', () => {
           ? {
               id: 'sprint-1',
               externalId: '42',
+              name: 'Aug Sprint',
               startAt: new Date('2026-08-25T04:30:00.000Z'), // 10:00 IST
               endAt: new Date('2026-09-05T00:00:00.000Z'),
             }
@@ -145,5 +146,10 @@ describe('SprintHealthDetailService.efforts', () => {
     const view = await service.efforts('42');
     expect(view!.rows).toEqual([]);
     expect(view!.roster.listed).toBe(0);
+  });
+
+  it('names the sprint, for the CSV export', async () => {
+    const view = await service.efforts('42');
+    expect(view!.sprintName).toBe('Aug Sprint');
   });
 });

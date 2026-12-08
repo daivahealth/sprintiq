@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { EffortsView } from '../useInsights';
-import { effortsDisclosures, formatLogged, matchLabel } from './efforts-format';
+import {
+  effortsDisclosures,
+  effortsExportFallbackFilename,
+  effortsExportUrl,
+  formatLogged,
+  matchLabel,
+} from './efforts-format';
 
 describe('formatLogged', () => {
   it('formats hours and minutes', () => {
@@ -67,5 +73,21 @@ describe('matchLabel', () => {
     ] as const) {
       expect(matchLabel(status).gap).toMatch(/People tab/);
     }
+  });
+});
+
+describe('effortsExportUrl', () => {
+  it('asks for the whole sprint — no range — with the sprint encoded', () => {
+    expect(effortsExportUrl('42')).toBe(
+      '/api/dashboards/sprint-health/efforts/export?sprint=42',
+    );
+    expect(effortsExportUrl('a&b')).toBe(
+      '/api/dashboards/sprint-health/efforts/export?sprint=a%26b',
+    );
+  });
+
+  it('falls back to a safe filename', () => {
+    expect(effortsExportFallbackFilename('42')).toBe('sprint-efforts-42.csv');
+    expect(effortsExportFallbackFilename('a"b')).toBe('sprint-efforts-a_b.csv');
   });
 });

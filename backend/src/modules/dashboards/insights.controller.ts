@@ -9,6 +9,8 @@ import {
   Optional,
   Post,
   Query,
+  ServiceUnavailableException,
+  StreamableFile,
 } from '@nestjs/common';
 import { AUDIT_SINK, AuditSink } from '../../common/audit/audit-sink';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
@@ -27,6 +29,10 @@ import { ActivityVerificationService } from '../../metrics/activity-verification
 import { DeveloperActivityService } from '../../metrics/developer-activity.service';
 import { InsightsService } from '../../metrics/insights.service';
 import { NoCommitDetectionService } from '../../metrics/no-commit-detection.service';
+import {
+  effortsCsv,
+  effortsCsvFilename,
+} from '../../metrics/sprint-efforts-csv';
 import { SprintHealthDetailService } from '../../metrics/sprint-health-detail.service';
 import { CodeService } from '../code/code.service';
 import { ConnectionsService } from '../connections/connections.service';
@@ -571,6 +577,69 @@ export class InsightsController {
       },
     });
     return { ...view, computedAt: new Date().toISOString() };
+  }
+
+  /**
+   * Sprint Health → Efforts as a CSV file (ADR-0014, amendment 2026-12-08):
+   * the same view as `sprintEfforts`, over the **whole elapsed sprint** by
+   * default — `from` defaults to the sprint's start and `to` to today, both
+   * clamped into the elapsed window by the service exactly as the page's are.
+   *
+   * Admins only, and **every download is audit-logged before the file is
+   * produced** — no audit sink, no file. The file keeps the page's
+   * conditions (A–Z, no totals, gaps never zeros, the rule and disclosures
+   * written in): `sprint-efforts-csv.ts`.
+   */
+  @Roles(Role.ADMIN)
+  @Get('sprint-health/efforts/export')
+  async sprintEffortsExport(
+    @CurrentUser() user: AuthUser,
+    @Query('sprint') sprint?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ): Promise<StreamableFile> {
+    const sprintId = requireParam(sprint, 'sprint');
+    const fromKey = parseDateKeyParam(from, 'from');
+    const toKey = parseDateKeyParam(to, 'to');
+    // The strict write rejects when the row was not stored; the default
+    // `record` swallows failures, which would let the file out unaudited.
+    if (!this.audit?.recordStrict) {
+      throw new ServiceUnavailableException(
+        'The audit log is unavailable, so the export was not produced.',
+      );
+    }
+    const view = await this.detail.efforts(
+      sprintId,
+      [],
+      fromKey ? istDayStart(fromKey) : undefined,
+      toKey ? istDayEnd(toKey) : new Date(),
+    );
+    if (!view) {
+      throw new NotFoundException('Sprint not found.');
+    }
+    const days = { from: view.days[0] ?? null, to: view.days[view.days.length - 1] ?? null };
+    await this.audit.recordStrict({
+      tenantId: user.tenantId,
+      actorType: 'user',
+      actorId: user.userId,
+      action: 'dashboards.sprint_health.efforts.export',
+      targetType: 'sprint',
+      targetId: sprintId,
+      metadata: {
+        format: 'csv',
+        ...days,
+        shown: view.rows.map((row) => row.displayName),
+      },
+    });
+    const csv = effortsCsv(view, {
+      sprintName: view.sprintName ?? null,
+      sprintExternalId: sprintId,
+      generatedAt: new Date().toISOString(),
+    });
+    return new StreamableFile(Buffer.from(csv, 'utf8'), {
+      type: 'text/csv; charset=utf-8',
+      disposition: `attachment; filename="${effortsCsvFilename(sprintId, view.days)}"`,
+    });
   }
 
   /**

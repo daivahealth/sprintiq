@@ -1,6 +1,6 @@
 # ADR-0014: Per-developer Jira efforts on Sprint Health (admin only)
 
-- **Status:** Accepted — implemented 2026-11-23; **amended 2026-12-02** (who the page names: Sprint Health's own people list — see the Amendment below). The page is explicitly provisional and expected to change; any change to *who* it names, *what* it shows per person or *who can see it* needs this decision taken again.
+- **Status:** Accepted — implemented 2026-11-23; **amended 2026-12-02** (who the page names: Sprint Health's own people list) and **2026-12-08** (a CSV export, admins only, every download audited) — see the Amendments below. The page is explicitly provisional and expected to change; any change to *who* it names, *what* it shows per person or *who can see it* needs this decision taken again.
 - **Date:** 2026-11-23
 - **Deciders:** Product owner
 - **Related:** [CLAUDE.md](../../CLAUDE.md) ("Metrics are ethics-first"), [ADR-0009](0009-attributed-commit-digest.md) (whose admin-only, audited Watchlist view is the precedent followed here), [features/DASHBOARDS.md §4.1.5](../features/DASHBOARDS.md), [features/METRICS.md](../features/METRICS.md) (`effort_logged`), [api/README.md §6, §9](../api/README.md), [architecture/DATA-MODEL.md](../architecture/DATA-MODEL.md), [security/AUTH-AND-RBAC.md](../security/AUTH-AND-RBAC.md)
@@ -87,3 +87,20 @@ The Jira directory matched against is every account SprintIQ has seen — persis
 **Consequences.** A larger page (77 rows on the reference tenant). A name's match improves as identity data does, with nothing persisted. Additive migration `20261202100000_sprint_health_people` (one table), applied manually like every other. The list starts empty on deploy; an admin pastes the names on the People tab (a pasted column's header and blank lines are ignored).
 
 **Still needs this decision taken again:** showing Efforts or the list to another role, adding another per-person figure, or ordering by a figure.
+
+## Amendment 2026-12-08 — CSV export
+
+**Decided 2026-12-08 by the product owner**, who asked for an export button on Sprint Health → Efforts so the page's data can be taken away as a CSV file.
+
+**What changes — where the figures can go.** An admin can download the selected sprint's Efforts as a CSV: **Export CSV** in the page's filter bar → `GET /dashboards/sprint-health/efforts/export?sprint=` (`InsightsController.sprintEffortsExport`, file built by `backend/src/metrics/sprint-efforts-csv.ts`). It covers the **whole elapsed sprint** — every IST day from the sprint's start to today (or its end) — not the week on screen; an explicit `from`/`to` (IST date keys) narrows it, clamped like the page's. Nothing else about who is named or what is shown changes: the file is the page's own view (`SprintHealthDetailService#efforts`), with the same people, order, gaps and disclosures.
+
+**Conditions, carried into the file.** A file is read without the page around it, so the page's conditions travel inside it:
+
+- *Condition 1:* admins only (`@Roles(Role.ADMIN)`), and **every download is audit-logged before the file is produced** — `dashboards.sprint_health.efforts.export`, target the sprint, metadata the format, day range and names shown. The row is written with the strict `AuditSink#recordStrict` (the default `record` logs and swallows a failed write, which would let the file out unaudited), so a failed audit write produces no file; the endpoint refuses (`503`) if no strict-capable sink is wired. An unknown sprint is a `404` with no audit row.
+- *Condition 2:* the rule (`EFFORTS_RULE_TEXT`) is written into the file, below the table, with the sprint, the range, the unit and the generation time.
+- *Condition 3:* rows in the view's A–Z order, never re-sorted; **no totals** — no total column, no total row.
+- *Condition 5:* a gap row has **empty** day cells and states why (the People tab's own wording), never zeros; the disclosures that apply are written in as `Note` rows.
+
+**Format.** Header row first (`Person, Jira match, <one column per IST day>, Note`), then one row per person in decimal hours (2.5 = 2h 30m; a quiet day is a real `0`), then a blank line and the notes. UTF-8 with a BOM and CRLF line endings, so Excel reads it as written. Text a spreadsheet would run as a formula (leading `=`, `+`, `-`, `@`, tab, CR) is prefixed with `'`, since list names are typed by admins. The view now also carries the sprint's Jira name (`sprintName`) so the file can name it.
+
+**Still needs this decision taken again:** scheduling, emailing or posting the file, exporting to another role, adding per-person totals or another per-person figure, or ordering by a figure.

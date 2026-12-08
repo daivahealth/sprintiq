@@ -1,4 +1,5 @@
-import { CalendarDays } from 'lucide-react';
+import { useMutation } from '@tanstack/react-query';
+import { CalendarDays, Download } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
@@ -9,6 +10,8 @@ import {
   TableBodyRow,
   TableHeadRow,
 } from '../../../components/ui';
+import { api, ApiError } from '../../../lib/api/client';
+import { saveBlob } from '../../../lib/save-blob';
 import { useScope } from '../../../lib/scope';
 import { timeAgo } from '../../../lib/utils';
 import { FreshnessNote } from '../FreshnessNote';
@@ -18,7 +21,13 @@ import {
   type EffortsView,
 } from '../useInsights';
 import { ErrorCard, LoadingCard, SprintPicker } from '../widgets';
-import { effortsDisclosures, formatLogged, matchLabel } from './efforts-format';
+import {
+  effortsDisclosures,
+  effortsExportFallbackFilename,
+  effortsExportUrl,
+  formatLogged,
+  matchLabel,
+} from './efforts-format';
 import { ListPager, ListSearch, usePagedList } from './ListPager';
 import { checkInPages } from './pager';
 import { DevName, Panel, SectionTitle } from './parts';
@@ -72,6 +81,7 @@ export function SprintHealthEffortsPage() {
           }
         />
         <FreshnessNote />
+        {sprint && <ExportCsvButton sprint={sprint} />}
       </FilterBar>
 
       {sprints.isLoading && <LoadingCard />}
@@ -84,6 +94,45 @@ export function SprintHealthEffortsPage() {
         </Card>
       )}
       {sprint && <EffortsGrid sprint={sprint} />}
+    </div>
+  );
+}
+
+/**
+ * Download the sprint's efforts as a CSV (ADR-0014, amendment 2026-12-08).
+ * The whole elapsed sprint, not the week on screen — the server picks the
+ * range, builds the file and audit-logs the download before producing it.
+ */
+function ExportCsvButton({ sprint }: { sprint: string }) {
+  const download = useMutation({
+    mutationFn: async (externalId: string) => {
+      const file = await api.download(effortsExportUrl(externalId));
+      saveBlob(
+        file.blob,
+        file.filename ?? effortsExportFallbackFilename(externalId),
+      );
+    },
+  });
+  return (
+    <div className="ml-auto flex flex-col items-end gap-1">
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        disabled={download.isPending}
+        onClick={() => download.mutate(sprint)}
+        title="Every elapsed day of the sprint, A–Z, with the rule and notes. Admins only; every download is audit-logged."
+      >
+        <Download aria-hidden className="mr-1.5 h-3.5 w-3.5" />
+        {download.isPending ? 'Exporting…' : 'Export CSV'}
+      </Button>
+      {download.isError && (
+        <p role="alert" className="text-xs text-danger-fg">
+          {download.error instanceof ApiError
+            ? download.error.message
+            : 'The export could not be downloaded.'}
+        </p>
+      )}
     </div>
   );
 }

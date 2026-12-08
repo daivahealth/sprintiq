@@ -89,6 +89,20 @@ export function effortsDisclosures(view: EffortsView): string[] {
   return out;
 }
 
+/**
+ * The Efforts CSV download (ADR-0014, amendment 2026-12-08). No range: the
+ * server exports the whole elapsed sprint, not the week on screen.
+ */
+export function effortsExportUrl(sprint: string): string {
+  const params = new URLSearchParams({ sprint });
+  return `/api/dashboards/sprint-health/efforts/export?${params.toString()}`;
+}
+
+/** Used when the server's Content-Disposition header can't be read. */
+export function effortsExportFallbackFilename(sprint: string): string {
+  return `sprint-efforts-${sprint.replace(/[^A-Za-z0-9_-]/g, '_') || 'sprint'}.csv`;
+}
+
 function plural(n: number, one: string, many: string): string {
   return n === 1 ? one : many;
 }

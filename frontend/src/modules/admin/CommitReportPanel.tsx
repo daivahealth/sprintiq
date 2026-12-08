@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, ApiError } from '../../lib/api/client';
+import { saveBlob } from '../../lib/save-blob';
 import { Button, Card, Input, Spinner } from '../../components/ui';
 import {
   COMMIT_REPORT_BOUNDS_URL,
@@ -117,17 +118,6 @@ export function CommitReportPanelView({
       {errorMessage ? <p className="text-sm text-danger-fg">{errorMessage}</p> : null}
     </Card>
   );
-}
-
-function saveBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
 }
 
 export function CommitReportPanel() {

@@ -1024,7 +1024,7 @@ export class SprintHealthDetailService {
     if (!found) {
       return null;
     }
-    const { win } = found;
+    const { sprint, win } = found;
     const start = minDate(maxDate(from ?? win.from, win.from), win.to);
     const end = maxDate(
       minDate(to ?? addDays(start, CHECK_IN_PAGE_DAYS - 1), win.to),
@@ -1076,7 +1076,7 @@ export class SprintHealthDetailService {
           })
         : [];
 
-    return buildEfforts({
+    const view = buildEfforts({
       days,
       sprintFrom: istDateKey(win.from),
       sprintTo: istDateKey(win.to),
@@ -1088,6 +1088,7 @@ export class SprintHealthDetailService {
         (item) => !item.worklogsCollectedAt,
       ).length,
     });
+    return { ...view, sprintName: sprint.name };
   }
 
   /**

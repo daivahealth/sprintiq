@@ -169,6 +169,8 @@ The five panels are deliberately independent, not one query fanned out client-si
 
 **Identity.** Each list entry is matched to Jira accounts at read time — by normalized name or an admin pin (§4.1.6) — against every account SprintIQ has seen, assignees and worklog authors alike, resolved with the assignee ladder (§4.4.5, `resolveJiraPeople`, read-only). Someone who logs time but never commits or is never an assignee is still shown, and the assignee coverage the Overview and Watchlist publish is unchanged.
 
+**Export (2026-12-08).** **Export CSV** in the filter bar downloads the selected sprint's Efforts as a CSV — the **whole elapsed sprint**, not the week on screen (`GET dashboards/sprint-health/efforts/export`, api/README.md; ADR-0014 amendment 2026-12-08). Admins only, and every download is audit-logged before the file is produced (`dashboards.sprint_health.efforts.export`). The file is the page's own view and keeps its conditions: rows A–Z, one column per IST day in decimal hours, **no totals**, gap rows with empty cells and the reason (never zeros), and below the table the sprint, range, unit, the rule and the disclosures that apply. A failed download shows the server's message under the button.
+
 ### 4.1.6 Sprint Health → People (admin only, 2026-12-02)
 
 **What it is.** Sprint Health’s own editable list of people — who Efforts (§4.1.5) shows — at `/sprint-health/people` ([ADR-0014](../ADR/0014-per-developer-jira-efforts.md), amendment 2026-12-02). Separate from the digest’s Tracked Developers on purpose: editing one never changes the other.
