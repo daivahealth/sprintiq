@@ -1001,12 +1001,13 @@ export class SprintHealthDetailService {
    * sprint's elapsed window — but bucketed by IST DAY rather than by instant:
    * a worklog "started 09:00" on the sprint's first day belongs on that day's
    * column even when the sprint itself started at 10:00, while a worklog from
-   * before the sprint (a carried-over item's earlier time) falls outside every
-   * column and is not counted.
+   * before the sprint falls outside every column and is not counted.
    *
-   * Scope is the sprint's items plus their subtasks — time is usually logged
-   * on the subtask. Subtasks normally carry their parent's sprint, but the
-   * parent link is the one Jira guarantees, so both are read.
+   * **The sprint sets only the dates** (amendment 2026-12-09). Every worklog
+   * on the window's days counts, whatever item it is on — any type, any
+   * project, in this sprint, another or none — because planning a story into
+   * the sprint late used to rewrite past days. So nothing here reads the
+   * sprint's items.
    *
    * Who each list entry is — which Jira accounts its hours come from — is
    * `SprintHealthPeopleService.resolve`: by name or an admin's pin, at read
@@ -1015,7 +1016,6 @@ export class SprintHealthDetailService {
    */
   async efforts(
     sprintExternalId: string,
-    projects: string[] = [],
     from?: Date,
     to?: Date,
   ): Promise<EffortsView | null> {
@@ -1032,35 +1032,12 @@ export class SprintHealthDetailService {
     );
     const days = dayKeysBetween(start, end);
 
-    const [items, people] = await Promise.all([
-      this.planning.listItemsForSprint(tenantId, sprintExternalId, projects),
+    const [people, worklogs, itemsWithoutWorklogSnapshot] = await Promise.all([
       this.people.resolve(tenantId),
-    ]);
-
-    const sprintKeys = items.map((item) => item.externalKey);
-    const children =
-      sprintKeys.length > 0
-        ? await this.prisma.story.findMany({
+      days.length > 0
+        ? this.prisma.jiraWorklog.findMany({
             where: {
               tenantId,
-              type: 'subtask',
-              parentKey: { in: sprintKeys },
-              ...(projects.length > 0 ? { projectKey: { in: projects } } : {}),
-            },
-          })
-        : [];
-    const scope = new Map<string, Story>();
-    for (const item of [...items, ...children]) {
-      scope.set(item.externalKey, item);
-    }
-    const scopeKeys = [...scope.keys()];
-
-    const worklogs =
-      scopeKeys.length > 0 && days.length > 0
-        ? await this.prisma.jiraWorklog.findMany({
-            where: {
-              tenantId,
-              externalKey: { in: scopeKeys },
               startedAt: {
                 gte: istDayStart(days[0]),
                 lte: istDayEnd(days[days.length - 1]),
@@ -1074,7 +1051,13 @@ export class SprintHealthDetailService {
               timeSpentSeconds: true,
             },
           })
-        : [];
+        : Promise.resolve([]),
+      // Items never collected with a complete worklog set: any of them could
+      // hold hours on these days that are not counted yet.
+      this.prisma.story.count({
+        where: { tenantId, worklogsCollectedAt: null },
+      }),
+    ]);
 
     const view = buildEfforts({
       days,
@@ -1083,10 +1066,7 @@ export class SprintHealthDetailService {
       rule: EFFORTS_RULE_TEXT,
       people,
       worklogs,
-      itemsInScope: scope.size,
-      itemsWithoutWorklogSnapshot: [...scope.values()].filter(
-        (item) => !item.worklogsCollectedAt,
-      ).length,
+      itemsWithoutWorklogSnapshot,
     });
     return { ...view, sprintName: sprint.name };
   }

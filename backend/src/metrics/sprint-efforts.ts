@@ -5,7 +5,9 @@ import { PersonMatchStatus, ResolvedPerson } from './sprint-health-people';
 /**
  * Sprint Health → Efforts (ADR-0014): daily Jira check-ins — hours logged —
  * for everyone on Sprint Health's own people list, A–Z (amended 2026-12-02;
- * it was the first ten tracked developers).
+ * it was the first ten tracked developers). Since 2026-12-09 every worklog on
+ * the window's days counts, whatever item it is on — the sprint sets only the
+ * dates.
  *
  * Pure, and kept apart from `SprintHealthDetailService` on purpose: the page is
  * expected to change, and the rules that make it acceptable at all (who may
@@ -56,15 +58,12 @@ export interface EffortsView {
     suppressed: number;
   };
   disclosures: {
-    /** Sprint items in scope (the sprint's items plus their subtasks). */
-    itemsInScope: number;
-    /** Of those, items never collected with a complete worklog set. */
-    itemsWithoutWorklogSnapshot: number;
     /**
-     * Worklogs on the shown days counted in no row: by people not on the
-     * list, suppressed people, or listed people with no settled account.
+     * Jira items anywhere in the tenant never collected with a complete
+     * worklog set — any of them could hold hours on these days that are not
+     * counted yet (the backfill fills them).
      */
-    worklogsUncounted: number;
+    itemsWithoutWorklogSnapshot: number;
   };
 }
 
@@ -83,7 +82,6 @@ export interface BuildEffortsInput {
   rule: string;
   people: ResolvedPerson[];
   worklogs: EffortsWorklog[];
-  itemsInScope: number;
   itemsWithoutWorklogSnapshot: number;
 }
 
@@ -126,7 +124,6 @@ export function buildEfforts(input: BuildEffortsInput): EffortsView {
   }
 
   const dayIndex = new Map(input.days.map((key, i) => [key, i]));
-  let worklogsUncounted = 0;
   for (const w of input.worklogs) {
     const idx = dayIndex.get(istDateKey(w.startedAt));
     if (idx === undefined) {
@@ -137,12 +134,14 @@ export function buildEfforts(input: BuildEffortsInput): EffortsView {
       name: w.authorName,
       email: w.authorEmail,
     });
+    // A worklog by anyone who is not a shown, settled person on the list
+    // credits no row. With every worklog in the tenant in range, that is
+    // most of them — so they are not counted as a disclosure either: a
+    // listed person whose account cannot be settled is already a gap row.
     const id = key ? owner.get(key) : undefined;
-    if (!id) {
-      worklogsUncounted++;
-      continue;
+    if (id) {
+      effort.get(id)![idx] += w.timeSpentSeconds;
     }
-    effort.get(id)![idx] += w.timeSpentSeconds;
   }
 
   const rows: EffortRow[] = shown.map((person) => ({
@@ -165,9 +164,7 @@ export function buildEfforts(input: BuildEffortsInput): EffortsView {
       suppressed,
     },
     disclosures: {
-      itemsInScope: input.itemsInScope,
       itemsWithoutWorklogSnapshot: input.itemsWithoutWorklogSnapshot,
-      worklogsUncounted,
     },
   };
 }

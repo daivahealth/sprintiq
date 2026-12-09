@@ -828,10 +828,12 @@ export interface EffortsView {
     suppressed: number;
   };
   disclosures: {
-    itemsInScope: number;
+    /**
+     * Jira items anywhere in the tenant never collected with a complete
+     * worklog set (any could hold uncounted hours). Since 2026-12-09 every
+     * worklog on the window's days counts, so the sprint-item counts went.
+     */
     itemsWithoutWorklogSnapshot: number;
-    /** Worklogs in range counted in no row (not listed, suppressed, or unsettled). */
-    worklogsUncounted: number;
   };
   computedAt: string;
 }

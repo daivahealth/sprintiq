@@ -76,14 +76,10 @@ export function effortsDisclosures(view: EffortsView): string[] {
       `${roster.suppressed} ${plural(roster.suppressed, 'person', 'people')} on the list ${roster.suppressed === 1 ? 'is' : 'are'} not shown (bots, admin exclusions or Watchlist exclusions).`,
     );
   }
-  if (disclosures.itemsWithoutWorklogSnapshot > 0) {
+  const uncollected = disclosures.itemsWithoutWorklogSnapshot;
+  if (uncollected > 0) {
     out.push(
-      `Worklogs not yet collected for ${disclosures.itemsWithoutWorklogSnapshot} of ${disclosures.itemsInScope} sprint ${plural(disclosures.itemsInScope, 'item', 'items')} — hours may be understated until the backfill catches up.`,
-    );
-  }
-  if (disclosures.worklogsUncounted > 0) {
-    out.push(
-      `${disclosures.worklogsUncounted} ${plural(disclosures.worklogsUncounted, 'worklog', 'worklogs')} in this range ${disclosures.worklogsUncounted === 1 ? 'is' : 'are'} not counted in any row — by people not on the list, or listed people whose Jira account is not settled.`,
+      `Worklogs not yet collected for ${uncollected} Jira ${plural(uncollected, 'item', 'items')} — hours may be understated until the backfill catches up.`,
     );
   }
   return out;

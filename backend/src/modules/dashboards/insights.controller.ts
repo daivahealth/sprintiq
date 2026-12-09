@@ -556,7 +556,6 @@ export class InsightsController {
     const toKey = parseDateKeyParam(to, 'to');
     const view = await this.detail.efforts(
       sprintId,
-      [],
       fromKey ? istDayStart(fromKey) : undefined,
       toKey ? istDayEnd(toKey) : undefined,
     );
@@ -610,7 +609,6 @@ export class InsightsController {
     }
     const view = await this.detail.efforts(
       sprintId,
-      [],
       fromKey ? istDayStart(fromKey) : undefined,
       toKey ? istDayEnd(toKey) : new Date(),
     );

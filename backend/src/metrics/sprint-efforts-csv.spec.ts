@@ -38,11 +38,7 @@ function view(overrides: Partial<EffortsView> = {}): EffortsView {
     sprintName: 'Dec Sprint',
     rule: 'Hours are Jira worklogs, "A–Z", never ranked.',
     roster: { listed: 4, shown: 3, gaps: 1, suppressed: 1 },
-    disclosures: {
-      itemsInScope: 10,
-      itemsWithoutWorklogSnapshot: 2,
-      worklogsUncounted: 1,
-    },
+    disclosures: { itemsWithoutWorklogSnapshot: 2 },
     ...overrides,
   };
 }
@@ -96,7 +92,11 @@ describe('effortsCsv', () => {
     expect(notes[3]).toBe(
       'Rule,"Hours are Jira worklogs, ""A–Z"", never ranked."',
     );
-    expect(notes.filter((l) => l.startsWith('Note,'))).toHaveLength(4);
+    expect(notes.filter((l) => l.startsWith('Note,'))).toEqual([
+      'Note,1 of 3 listed people have no settled Jira account and no figures — see the People tab.',
+      'Note,"1 person on the list is not shown (bots, admin exclusions or Watchlist exclusions)."',
+      'Note,Worklogs not yet collected for 2 Jira items — hours may be understated until the backfill catches up.',
+    ]);
     expect(notes[notes.length - 2]).toBe('Generated,2026-12-08T10:00:00.000Z');
     expect(notes[notes.length - 1]).toBe('');
   });
@@ -132,11 +132,7 @@ describe('effortsCsv', () => {
         view({
           rows: [],
           roster: { listed: 0, shown: 0, gaps: 0, suppressed: 0 },
-          disclosures: {
-            itemsInScope: 0,
-            itemsWithoutWorklogSnapshot: 0,
-            worklogsUncounted: 0,
-          },
+          disclosures: { itemsWithoutWorklogSnapshot: 0 },
         }),
         { ...ctx, sprintName: null },
       ),
@@ -155,15 +151,11 @@ describe('effortsCsvDisclosures', () => {
       effortsCsvDisclosures(
         view({
           roster: { listed: 1, shown: 1, gaps: 0, suppressed: 0 },
-          disclosures: {
-            itemsInScope: 5,
-            itemsWithoutWorklogSnapshot: 0,
-            worklogsUncounted: 1,
-          },
+          disclosures: { itemsWithoutWorklogSnapshot: 1 },
         }),
       ),
     ).toEqual([
-      '1 worklog in this range is not counted in any row — by people not on the list, or listed people whose Jira account is not settled.',
+      'Worklogs not yet collected for 1 Jira item — hours may be understated until the backfill catches up.',
     ]);
   });
 });
