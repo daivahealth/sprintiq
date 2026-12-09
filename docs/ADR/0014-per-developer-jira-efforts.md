@@ -1,6 +1,6 @@
 # ADR-0014: Per-developer Jira efforts on Sprint Health (admin only)
 
-- **Status:** Accepted — implemented 2026-11-23; **amended 2026-12-02** (who the page names: Sprint Health's own people list) and **2026-12-08** (a CSV export, admins only, every download audited) — see the Amendments below. The page is explicitly provisional and expected to change; any change to *who* it names, *what* it shows per person or *who can see it* needs this decision taken again.
+- **Status:** Accepted — implemented 2026-11-23; **amended 2026-12-02** (who the page names: Sprint Health's own people list), **2026-12-08** (a CSV export, admins only, every download audited) and **2026-12-09** (every worklog on the sprint's days counts, whatever item it is on — the sprint sets only the dates) — see the Amendments below. The page is explicitly provisional and expected to change; any change to *who* it names, *what* it shows per person or *who can see it* needs this decision taken again.
 - **Date:** 2026-11-23
 - **Deciders:** Product owner
 - **Related:** [CLAUDE.md](../../CLAUDE.md) ("Metrics are ethics-first"), [ADR-0009](0009-attributed-commit-digest.md) (whose admin-only, audited Watchlist view is the precedent followed here), [features/DASHBOARDS.md §4.1.5](../features/DASHBOARDS.md), [features/METRICS.md](../features/METRICS.md) (`effort_logged`), [api/README.md §6, §9](../api/README.md), [architecture/DATA-MODEL.md](../architecture/DATA-MODEL.md), [security/AUTH-AND-RBAC.md](../security/AUTH-AND-RBAC.md)
@@ -42,7 +42,7 @@ These conditions are load-bearing and enforced in code:
 
 **Hidden worklogs are invisible.** A worklog restricted to a group or role the collecting account cannot see is absent from Jira's answer, and `complete` cannot detect that. Stated in the rule.
 
-**Sprint scope is the sprint's items plus their subtasks, on the sprint's own days, in every project.** A carried-over item's time from before this sprint falls outside every column. Time logged on work outside the sprint is not shown. There is no project filter (2026-11-24): the ten people are a fixed list, independent of any project, so a project filter would only hide the part of their sprint logged elsewhere — and on a project they do not work on, would show ten rows of zeros. The picker lists every ongoing sprint in the tenant (`GET dashboards/sprint-health/efforts/sprints`, admin-only), newest first, with Jira-active sprints long past their end excluded by the Board's own staleness rule.
+**Sprint scope is the sprint's items plus their subtasks, on the sprint's own days, in every project.** *(Superseded 2026-12-09: the sprint now sets only the dates — see that Amendment.)* A carried-over item's time from before this sprint falls outside every column. Time logged on work outside the sprint is not shown *(superseded 2026-12-09: every worklog on the window's days counts, whatever item it is on — see that Amendment)*. There is no project filter (2026-11-24): the ten people are a fixed list, independent of any project, so a project filter would only hide the part of their sprint logged elsewhere — and on a project they do not work on, would show ten rows of zeros. The picker lists every ongoing sprint in the tenant (`GET dashboards/sprint-health/efforts/sprints`, admin-only), newest first, with Jira-active sprints long past their end excluded by the Board's own staleness rule.
 
 **The backfill takes a while.** One sweep reads up to 1,000 items (10 batches of 100) plus one request per issue with more than 20 worklogs; a tenant with ~18k items fills over a few hours of 10-minute ticks. Sync Status shows the backlog ("Jira worklogs and creators") and the page discloses unfilled items in the meantime.
 
@@ -104,3 +104,21 @@ The Jira directory matched against is every account SprintIQ has seen — persis
 **Format.** Header row first (`Person, Jira match, <one column per IST day>, Note`), then one row per person in decimal hours (2.5 = 2h 30m; a quiet day is a real `0`), then a blank line and the notes. UTF-8 with a BOM and CRLF line endings, so Excel reads it as written. Text a spreadsheet would run as a formula (leading `=`, `+`, `-`, `@`, tab, CR) is prefixed with `'`, since list names are typed by admins. The view now also carries the sprint's Jira name (`sprintName`) so the file can name it.
 
 **Still needs this decision taken again:** scheduling, emailing or posting the file, exporting to another role, adding per-person totals or another per-person figure, or ordering by a figure.
+
+## Amendment 2026-12-09 — the sprint sets only the dates
+
+**Decided 2026-12-09 by the product owner**, after an investigation of one listed person's 1–2 Dec hours: two of his subtasks sat under a story that was in the backlog until a planner added it to the sprint on 8 Dec, so 3h on 1 Dec and 1h on 2 Dec were missing from the page for a week and then appeared on those past days. Collection was not at fault — every worklog was stored within 5 minutes of being entered. The scope was. The product owner first chose to count subtasks and bugs wherever their story sat, then set sprint linking aside altogether: **a worklog started within the window counts toward the effort.**
+
+**What changes — which worklogs count.** Every worklog started on the window's IST days, by a person on the list, counts — **whatever item it is on** (any type, any project) and whatever sprint that item is in, or none. The selected sprint now supplies only the dates (its elapsed window, a week per page). Planning a story into or out of the sprint no longer changes anyone's figures, and past days move only when someone logs or edits time. On the reference tenant's Sprint-26-12 (1–9 Dec, all authors), sprint-item scope covered about 1,590h; the time window covers 2,473h — 2,288h on subtasks (721h of it outside the sprint), 173h on bugs (162h outside) and 12h on stories.
+
+**How.** `SprintHealthDetailService#efforts` reads the tenant's worklogs by IST day (`planning_worklog` is indexed on `(tenantId, startedAt)`) and no longer reads the sprint's items. No migration.
+
+**Conditions, restated where they change.**
+
+- *Condition 2:* `EFFORTS_RULE_TEXT` now says every worklog started on the sprint's days counts, on any item, and that the sprint sets only the dates.
+- *Condition 5:* the disclosures that described sprint scope are gone — `itemsInScope`, and `worklogsUncounted` (with every worklog in the tenant in range, "counted in no row" would mostly count people who are not on the list; a listed person whose account cannot be settled is still a gap row, which is what that note existed to surface). `itemsWithoutWorklogSnapshot` now counts Jira items anywhere in the tenant never collected with a complete worklog set — any could hold uncounted hours. Gap rows and suppressions are unchanged.
+- Conditions 1, 3, 4 and 6 are unchanged: admins only and audited, A–Z with no totals, suppressions first, lineage through the raw-event store.
+
+**Consequence.** Two sprints whose windows overlap show the same person-days on both pages. Each page is a per-person daily record and nothing sums across sprints. The page no longer answers "how much was logged on this sprint's work" — only "how much did each person log on these days".
+
+**Still needs this decision taken again:** any of the changes the earlier amendments reserve (another role, a per-person total, ordering by a figure, scheduling or sending the file).

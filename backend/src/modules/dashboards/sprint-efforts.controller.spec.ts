@@ -49,10 +49,9 @@ describe('InsightsController.sprintEfforts', () => {
     const { controller, detail, audit } = setup();
     await controller.sprintEfforts(user, '42', '2026-11-17', '2026-11-18');
 
-    // No project filter: the page follows people, not projects.
+    // No project filter, no item scope: the sprint sets only the dates.
     expect(detail.efforts).toHaveBeenCalledWith(
       '42',
-      [],
       new Date('2026-11-16T18:30:00.000Z'),
       new Date('2026-11-18T18:29:59.999Z'),
     );
@@ -96,11 +95,7 @@ describe('InsightsController.sprintEfforts', () => {
       sprintName: 'Nov Sprint',
       rule: 'the rule',
       roster: { listed: 1, shown: 1, gaps: 0, suppressed: 0 },
-      disclosures: {
-        itemsInScope: 0,
-        itemsWithoutWorklogSnapshot: 0,
-        worklogsUncounted: 0,
-      },
+      disclosures: { itemsWithoutWorklogSnapshot: 0 },
     };
 
     async function body(file: { getStream(): NodeJS.ReadableStream }) {
@@ -124,9 +119,8 @@ describe('InsightsController.sprintEfforts', () => {
       const { controller, detail } = setup(csvView);
       const before = Date.now();
       await controller.sprintEffortsExport(user, '42');
-      const [sprintArg, projects, from, to] = detail.efforts.mock.calls[0];
+      const [sprintArg, from, to] = detail.efforts.mock.calls[0];
       expect(sprintArg).toBe('42');
-      expect(projects).toEqual([]);
       expect(from).toBeUndefined();
       expect(to).toBeInstanceOf(Date);
       expect((to as Date).getTime()).toBeGreaterThanOrEqual(before);
@@ -142,7 +136,6 @@ describe('InsightsController.sprintEfforts', () => {
       );
       expect(detail.efforts).toHaveBeenCalledWith(
         '42',
-        [],
         new Date('2026-11-16T18:30:00.000Z'),
         new Date('2026-11-18T18:29:59.999Z'),
       );

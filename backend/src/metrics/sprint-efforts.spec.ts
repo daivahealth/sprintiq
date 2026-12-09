@@ -30,7 +30,6 @@ function input(overrides: Partial<BuildEffortsInput> = {}): BuildEffortsInput {
     rule: 'RULE',
     people: [person('asha', 'Asha Rao'), person('bala', 'Bala Iyer')],
     worklogs: [],
-    itemsInScope: 4,
     itemsWithoutWorklogSnapshot: 1,
     ...overrides,
   };
@@ -87,9 +86,8 @@ describe('buildEfforts', () => {
     );
     expect(view.rows.map((r) => r.id)).toEqual(['asha']);
     expect(view.roster).toMatchObject({ listed: 3, shown: 1, suppressed: 2 });
-    // A suppressed person's hours are not shown anywhere — and their worklog
-    // is disclosed only as one by someone not on the page.
-    expect(view.disclosures.worklogsUncounted).toBe(1);
+    // A suppressed person's hours are not shown anywhere.
+    expect(view.rows[0].effortSeconds).toEqual([0, 0, 0]);
   });
 
   it('shows an entry with no settled Jira account as a gap — a null series, never a row of zeros', () => {
@@ -168,10 +166,9 @@ describe('buildEfforts', () => {
       input({ worklogs: [log('acc-asha', '2026-11-10T10:00:00+05:30', 7200)] }),
     );
     expect(view.rows[0].effortSeconds).toEqual([0, 0, 0]);
-    expect(view.disclosures.worklogsUncounted).toBe(0);
   });
 
-  it('discloses worklogs counted in no row', () => {
+  it('credits no row for a worklog by someone not on the list — and does not report it (amendment 2026-12-09)', () => {
     const view = buildEfforts(
       input({
         worklogs: [
@@ -180,7 +177,10 @@ describe('buildEfforts', () => {
         ],
       }),
     );
-    expect(view.disclosures.worklogsUncounted).toBe(1);
+    expect(view.rows.find((r) => r.id === 'asha')?.effortSeconds).toEqual([
+      60, 0, 0,
+    ]);
+    expect(view.disclosures).toEqual({ itemsWithoutWorklogSnapshot: 1 });
   });
 
   it('reports effort logged only — no per-person figure beyond hours', () => {
@@ -201,9 +201,6 @@ describe('buildEfforts', () => {
   it('carries the rule and the collection disclosures through', () => {
     const view = buildEfforts(input());
     expect(view.rule).toBe('RULE');
-    expect(view.disclosures).toMatchObject({
-      itemsInScope: 4,
-      itemsWithoutWorklogSnapshot: 1,
-    });
+    expect(view.disclosures).toEqual({ itemsWithoutWorklogSnapshot: 1 });
   });
 });

@@ -97,7 +97,7 @@ export function effortsCsv(view: EffortsView, ctx: EffortsCsvContext): string {
 }
 
 /**
- * The disclosures that apply, as sentences — the same four the page states
+ * The disclosures that apply, as sentences — the same ones the page states
  * under its grid (`efforts-format.ts#effortsDisclosures` on the frontend),
  * each a reason a cell could understate.
  */
@@ -114,14 +114,10 @@ export function effortsCsvDisclosures(view: EffortsView): string[] {
       `${roster.suppressed} ${roster.suppressed === 1 ? 'person' : 'people'} on the list ${roster.suppressed === 1 ? 'is' : 'are'} not shown (bots, admin exclusions or Watchlist exclusions).`,
     );
   }
-  if (disclosures.itemsWithoutWorklogSnapshot > 0) {
+  const uncollected = disclosures.itemsWithoutWorklogSnapshot;
+  if (uncollected > 0) {
     out.push(
-      `Worklogs not yet collected for ${disclosures.itemsWithoutWorklogSnapshot} of ${disclosures.itemsInScope} sprint items — hours may be understated until the backfill catches up.`,
-    );
-  }
-  if (disclosures.worklogsUncounted > 0) {
-    out.push(
-      `${disclosures.worklogsUncounted} ${disclosures.worklogsUncounted === 1 ? 'worklog' : 'worklogs'} in this range ${disclosures.worklogsUncounted === 1 ? 'is' : 'are'} not counted in any row — by people not on the list, or listed people whose Jira account is not settled.`,
+      `Worklogs not yet collected for ${uncollected} Jira ${uncollected === 1 ? 'item' : 'items'} — hours may be understated until the backfill catches up.`,
     );
   }
   return out;

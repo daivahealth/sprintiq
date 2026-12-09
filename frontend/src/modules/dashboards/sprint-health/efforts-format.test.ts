@@ -26,11 +26,7 @@ function view(overrides: Partial<EffortsView> = {}): EffortsView {
     sprintTo: null,
     rule: 'r',
     roster: { listed: 0, shown: 0, gaps: 0, suppressed: 0 },
-    disclosures: {
-      itemsInScope: 0,
-      itemsWithoutWorklogSnapshot: 0,
-      worklogsUncounted: 0,
-    },
+    disclosures: { itemsWithoutWorklogSnapshot: 0 },
     computedAt: '',
     ...overrides,
   };
@@ -45,18 +41,13 @@ describe('effortsDisclosures', () => {
     const lines = effortsDisclosures(
       view({
         roster: { listed: 78, shown: 77, gaps: 3, suppressed: 1 },
-        disclosures: {
-          itemsInScope: 40,
-          itemsWithoutWorklogSnapshot: 6,
-          worklogsUncounted: 3,
-        },
+        disclosures: { itemsWithoutWorklogSnapshot: 6 },
       }),
     );
     expect(lines).toEqual([
       '3 of 77 people have no settled Jira account and show no figures — see the People tab.',
       '1 person on the list is not shown (bots, admin exclusions or Watchlist exclusions).',
-      'Worklogs not yet collected for 6 of 40 sprint items — hours may be understated until the backfill catches up.',
-      '3 worklogs in this range are not counted in any row — by people not on the list, or listed people whose Jira account is not settled.',
+      'Worklogs not yet collected for 6 Jira items — hours may be understated until the backfill catches up.',
     ]);
   });
 });
