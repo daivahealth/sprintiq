@@ -1,21 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { dayHeader, isWithinSprint, sprintDaySpan } from './check-in-range';
+import { dayHeader, sprintDaySpan } from './check-in-range';
 
 const sprint = { from: '2026-12-06', to: '2026-12-19' };
-
-describe('isWithinSprint', () => {
-  it('accepts a range inside the sprint, both ends included', () => {
-    expect(isWithinSprint({ from: '2026-12-06', to: '2026-12-19' }, sprint)).toBe(true);
-    expect(isWithinSprint({ from: '2026-12-08', to: '2026-12-08' }, sprint)).toBe(true);
-  });
-
-  it('rejects a range outside the sprint, inverted, or half-typed', () => {
-    expect(isWithinSprint({ from: '2026-12-05', to: '2026-12-10' }, sprint)).toBe(false);
-    expect(isWithinSprint({ from: '2026-12-10', to: '2026-12-20' }, sprint)).toBe(false);
-    expect(isWithinSprint({ from: '2026-12-10', to: '2026-12-09' }, sprint)).toBe(false);
-    expect(isWithinSprint({ from: '', to: '2026-12-09' }, sprint)).toBe(false);
-  });
-});
 
 describe('sprintDaySpan', () => {
   it('numbers the visible days that are inside the range', () => {
@@ -31,7 +17,6 @@ describe('sprintDaySpan', () => {
 });
 
 describe('dayHeader', () => {
-  // A Sunday-to-Saturday week can span two months, so the month is named.
   it('names the weekday and the date with its month', () => {
     expect(dayHeader('2026-11-29')).toEqual({ weekday: 'Sun', date: 'Nov 29' });
     expect(dayHeader('2026-12-05')).toEqual({ weekday: 'Sat', date: 'Dec 5' });

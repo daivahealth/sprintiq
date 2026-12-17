@@ -22,7 +22,7 @@ export class TeamActivityController {
 
   /**
    * Sub-tasks moved per developer per IST day, one Sunday-to-Saturday week a
-   * page. `projectId` takes a comma-separated list of project keys, because
+   * page, split where a month begins (`checkInWeek`). `projectId` takes a comma-separated list of project keys, because
    * the board can select several. `from`/`to` are IST date keys, clamped into
    * the sprint's dates.
    */

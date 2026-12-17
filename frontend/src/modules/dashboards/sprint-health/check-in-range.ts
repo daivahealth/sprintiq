@@ -1,6 +1,6 @@
 /**
  * Date helpers for the Daily check-ins grid. The server decides the weeks;
- * these only validate the picker and format what came back. Every value is an
+ * these only format what came back. Every value is an
  * IST date key (`YYYY-MM-DD`), which compares correctly as a string.
  */
 
@@ -10,16 +10,6 @@ export interface DateRange {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-/** Whether the picker's pair is complete, in order, and inside the sprint. */
-export function isWithinSprint(range: DateRange, sprint: DateRange): boolean {
-  return (
-    Boolean(range.from && range.to) &&
-    range.from <= range.to &&
-    range.from >= sprint.from &&
-    range.to <= sprint.to
-  );
-}
 
 /** "8–14": which days of the sprint the visible week covers. */
 export function sprintDaySpan(
@@ -36,7 +26,11 @@ export function sprintDaySpan(
   return first === last ? `${first}` : `${first}–${last}`;
 }
 
-/** Column heading. A fixed locale, so it never reads "5 Dec" beside "Dec 5". */
+/**
+ * Column heading. A fixed locale, so it never reads "5 Dec" beside "Dec 5".
+ * The month is named even though a page now holds one month: the read-only
+ * date box above is easy to miss.
+ */
 export function dayHeader(day: string): { weekday: string; date: string } {
   const d = anchor(day);
   return {

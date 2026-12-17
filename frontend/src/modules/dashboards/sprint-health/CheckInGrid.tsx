@@ -1,5 +1,6 @@
+import { CalendarDays } from 'lucide-react';
 import { Fragment, useEffect, useState } from 'react';
-import { Button, Field, Input, TableBodyRow, TableHeadRow } from '../../../components/ui';
+import { Button, TableBodyRow, TableHeadRow } from '../../../components/ui';
 import { cn } from '../../../lib/utils';
 import {
   useSprintCheckIns,
@@ -9,7 +10,7 @@ import {
 } from '../useInsights';
 import { ErrorCard, LoadingCard } from '../widgets';
 import { statusPaths } from './check-in-changes';
-import { dayHeader, isWithinSprint, sprintDaySpan, type DateRange } from './check-in-range';
+import { dayHeader, sprintDaySpan } from './check-in-range';
 import { ListPager, ListSearch, usePagedList, type PagedList } from './ListPager';
 import { DevName, SectionTitle, Panel } from './parts';
 import { checkInBucket, formatDateRange, MOCKUP_HEAD, type CheckInBucket } from './presentation';
@@ -30,19 +31,22 @@ const BUCKET_CLASS: Record<CheckInBucket, string> = {
 const RULE =
   'A sub-task counts once per developer per day, however many times its status changed that day. Days are IST. Credited to whoever changed the status, who is not always the assignee. Other item types are not counted.';
 
-/** What the pager and picker need, kept while the next week loads. */
+/** What the date box and pager show, kept while the next week loads. */
 interface Frame {
-  sprint: DateRange;
   pageCount: number;
+  /** The page's first and last day. */
+  shown: { from: string; to: string } | null;
 }
 
 /**
  * Sprint Health §Daily check-ins — sub-tasks moved per developer per IST day,
- * one Sunday-to-Saturday week per page.
+ * one Sunday-to-Saturday week per page, cut to the sprint and split where a
+ * month begins (2026-12-17), so a page holds one to seven days of one month.
  *
- * The server owns the calendar: this sends a page number and, when the reader
- * narrows it, a date range, and draws the seven days that come back. It does
- * no time zone or week arithmetic of its own.
+ * The server owns the calendar: this sends a page number and draws the days
+ * that come back. The date box is read-only — the range is always the whole
+ * sprint, chosen a week at a time with Prev/Next. It does no time zone or week
+ * arithmetic of its own.
  */
 export function CheckInGrid({
   sprint,
@@ -53,8 +57,6 @@ export function CheckInGrid({
   projects: string[];
 }) {
   const [page, setPage] = useState(1);
-  /** Null means the whole sprint. */
-  const [range, setRange] = useState<DateRange | null>(null);
   const [frame, setFrame] = useState<Frame | null>(null);
 
   // Reset during render, not in an effect: an effect would let the hook below
@@ -64,11 +66,10 @@ export function CheckInGrid({
   if (sprint !== trackedSprint) {
     setTrackedSprint(sprint);
     setPage(1);
-    setRange(null);
     setFrame(null);
   }
 
-  const query = useSprintCheckIns(sprint, projects, range, page);
+  const query = useSprintCheckIns(sprint, projects, null, page);
   const d = query.data;
   // Held here, not in CheckInRows, which unmounts while a week loads: the
   // search and developer page must survive Prev/Next.
@@ -81,17 +82,15 @@ export function CheckInGrid({
   useEffect(() => {
     if (!d) return;
     setFrame({
-      sprint: { from: d.sprintFrom, to: d.sprintTo },
       pageCount: d.pageCount,
+      shown:
+        d.days.length > 0
+          ? { from: d.days[0].date, to: d.days[d.days.length - 1].date }
+          : null,
     });
     // The server clamps a page past the end (the sprint was shortened).
     setPage(d.page);
   }, [d]);
-
-  const selectRange = (next: DateRange | null) => {
-    setRange(next);
-    setPage(1);
-  };
 
   const daySpan = d
     ? sprintDaySpan(d.days.map((day) => day.date), { from: d.from, to: d.to }, d.sprintFrom)
@@ -106,13 +105,15 @@ export function CheckInGrid({
 
       {frame && (
         <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
-          <RangePicker
-            key={`${sprint}|${frame.sprint.from}|${frame.sprint.to}`}
-            sprint={frame.sprint}
-            range={range}
-            onChange={selectRange}
-          />
-          {/* Always shown — a one-week range reads "Week 1 of 1" with both
+          <div>
+            <span className="mb-1 block text-xs font-medium text-fg-subtle">Date range</span>
+            {/* Read-only: the week is chosen with Prev/Next, never typed. */}
+            <div className="flex min-w-[13rem] items-center justify-between gap-2.5 rounded-md border border-border-strong bg-surface px-3.5 py-2 text-sm tabular-nums text-fg">
+              {frame.shown ? formatDateRange(frame.shown.from, frame.shown.to) : '—'}
+              <CalendarDays aria-hidden className="h-3.5 w-3.5 text-fg-faint" />
+            </div>
+          </div>
+          {/* Always shown — a one-week sprint reads "Week 1 of 1" with both
               buttons disabled. */}
           <div className="flex items-center gap-3">
             <Button
@@ -159,81 +160,14 @@ export function CheckInGrid({
           )}
 
           <p className="mt-3 text-xs text-fg-faint" title={RULE}>
-            Sub-tasks only, each counted once per developer per day. Range limited to the sprint (
-            {formatDateRange(d.sprintFrom, d.sprintTo)}). Totals cover only the days shown. Select a number to see its
+            Sub-tasks only, each counted once per developer per day. Weeks run Sunday to Saturday
+            within the sprint ({formatDateRange(d.sprintFrom, d.sprintTo)}), split where a month
+            begins. Totals cover only the days shown. Select a number to see its
             sub-tasks and status changes.
           </p>
         </Panel>
       )}
     </section>
-  );
-}
-
-/**
- * From/To, limited to the sprint's dates. Only a valid pair is applied: while
- * one end is half-typed the grid keeps the last range it fetched.
- */
-function RangePicker({
-  sprint,
-  range,
-  onChange,
-}: {
-  sprint: DateRange;
-  range: DateRange | null;
-  onChange: (range: DateRange | null) => void;
-}) {
-  const [draft, setDraft] = useState<DateRange>(range ?? sprint);
-
-  const edit = (patch: Partial<DateRange>) => {
-    const next = { ...draft, ...patch };
-    setDraft(next);
-    if (isWithinSprint(next, sprint)) {
-      const whole = next.from === sprint.from && next.to === sprint.to;
-      onChange(whole ? null : next);
-    }
-  };
-
-  return (
-    <div className="flex flex-wrap items-end gap-3">
-      <Field label="From (IST)">
-        <Input
-          type="date"
-          className="w-40"
-          value={draft.from}
-          min={sprint.from}
-          max={sprint.to}
-          onChange={(e) => edit({ from: e.target.value })}
-        />
-      </Field>
-      <Field label="To (IST)">
-        <Input
-          type="date"
-          className="w-40"
-          value={draft.to}
-          min={sprint.from}
-          max={sprint.to}
-          onChange={(e) => edit({ to: e.target.value })}
-        />
-      </Field>
-      {(range || !isWithinSprint(draft, sprint)) && (
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() => {
-            setDraft(sprint);
-            onChange(null);
-          }}
-        >
-          Whole sprint
-        </Button>
-      )}
-      {!isWithinSprint(draft, sprint) && (
-        <p role="alert" className="pb-2 text-xs text-warning-fg">
-          Pick a start on or before the end, both within{' '}
-          {formatDateRange(sprint.from, sprint.to)}. Still showing the last valid range.
-        </p>
-      )}
-    </div>
   );
 }
 

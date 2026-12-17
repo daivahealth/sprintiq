@@ -20,9 +20,9 @@ export interface CheckInDay {
   /** IST date key. */
   date: string;
   /**
-   * False for a day outside the sprint or the chosen range, or one that has
-   * not happened yet. Its counts are `null`: a zero there would read as
-   * "nobody moved anything".
+   * False for a day that has not happened yet. Its counts are `null`: a zero
+   * there would read as "nobody moved anything". (Days outside the sprint, the
+   * range or the page's month are not columns at all.)
    */
   counted: boolean;
 }
@@ -51,7 +51,10 @@ export interface CheckInRow {
 }
 
 export interface CheckInWeek {
-  /** Always seven, Sunday to Saturday. */
+  /**
+   * The page's days, one to seven: a Sunday-to-Saturday week cut to the range
+   * and to a single calendar month (2026-12-17).
+   */
   days: CheckInDay[];
   /** The range the pages cover: the request clamped into the sprint. */
   from: string;
@@ -100,7 +103,11 @@ export function sprintDateBounds(
 }
 
 /**
- * One Sunday-to-Saturday page of the chosen range.
+ * One page of the chosen range: a Sunday-to-Saturday week, cut to the range
+ * and split where a month begins (2026-12-17). A week reaching into another
+ * month is two pages, so a page never shows days from two months and no day
+ * of the range is lost: a Dec 1–31 sprint is Dec 1–5, 6–12, 13–19, 20–26 and
+ * 27–31; a sprint over Nov 29 – Dec 5 is Nov 29–30, then Dec 1–5.
  *
  * A range reaching outside the sprint is clamped into it, and one wholly
  * outside degrades to the sprint's nearest day, so a stale link still shows a
@@ -118,17 +125,35 @@ export function checkInWeek(
   const end = clamp(requested.to ?? sprint.to);
   const to = end < from ? from : end;
 
-  const firstSunday = sundayOf(from);
-  const pageCount =
-    Math.round((sundayOf(to) - firstSunday) / (WEEK_DAYS * DAY_MS)) + 1;
-  const current = Math.min(Math.max(1, page), pageCount);
-  const sunday = firstSunday + (current - 1) * WEEK_DAYS * DAY_MS;
+  const pages = monthWeekPages(from, to);
+  const current = Math.min(Math.max(1, page), pages.length);
+  const [first, last] = pages[current - 1];
 
-  const days = Array.from({ length: WEEK_DAYS }, (_, i) => {
-    const date = new Date(sunday + i * DAY_MS).toISOString().slice(0, 10);
-    return { date, counted: date >= from && date <= to && date <= today };
-  });
-  return { days, from, to, page: current, pageCount };
+  const days: CheckInDay[] = [];
+  for (let at = anchorOf(first); at <= anchorOf(last); at += DAY_MS) {
+    const date = keyOf(at);
+    days.push({ date, counted: date <= today });
+  }
+  return { days, from, to, page: current, pageCount: pages.length };
+}
+
+/**
+ * The range as [first, last] date-key pairs: a page ends on a Saturday, on the
+ * last day of a month, or on the range's last day, whichever comes first.
+ */
+export function monthWeekPages(from: string, to: string): [string, string][] {
+  const pages: [string, string][] = [];
+  const stop = anchorOf(to);
+  let at = anchorOf(from);
+  while (at <= stop) {
+    const d = new Date(at);
+    const saturday = at + (WEEK_DAYS - 1 - d.getUTCDay()) * DAY_MS;
+    const monthEnd = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0);
+    const pageEnd = Math.min(saturday, monthEnd, stop);
+    pages.push([keyOf(at), keyOf(pageEnd)]);
+    at = pageEnd + DAY_MS;
+  }
+  return pages;
 }
 
 /** Distinct tickets moved per person per counted day. */
@@ -182,8 +207,11 @@ export function buildCheckInRows(
     );
 }
 
-/** UTC-midnight anchor of the Sunday on or before a date key. */
-function sundayOf(key: string): number {
-  const d = new Date(`${key}T00:00:00.000Z`);
-  return d.getTime() - d.getUTCDay() * DAY_MS;
+/** UTC-midnight anchor of a date key — for day arithmetic only. */
+function anchorOf(key: string): number {
+  return Date.parse(`${key}T00:00:00.000Z`);
+}
+
+function keyOf(anchor: number): string {
+  return new Date(anchor).toISOString().slice(0, 10);
 }

@@ -1256,7 +1256,8 @@ describe('SprintHealthDetailService.checkIns', () => {
   let service: SprintHealthDetailService;
 
   // The fixture sprint runs Tue 25 Aug – Sat 5 Sep 2026; "now" is Mon 31 Aug.
-  // Page one is therefore Sun 23 – Sat 29 Aug, with Sun and Mon uncounted.
+  // Pages are weeks cut to the sprint and to one month (2026-12-17): Tue 25 –
+  // Sat 29 Aug, Sun 30 – Mon 31 Aug, then Tue 1 – Sat 5 Sep.
   const move = (
     authorLogin: string | null,
     externalKey: string,
@@ -1332,7 +1333,7 @@ describe('SprintHealthDetailService.checkIns', () => {
     jest.useRealTimers();
   });
 
-  it('counts distinct tickets per developer per day, Sunday to Saturday', async () => {
+  it('counts distinct tickets per developer per day, on the sprint’s own days', async () => {
     history.findMany.mockResolvedValue([
       move('rahul', 'ACT-2', '2026-08-25T04:00:00Z'),
       move('rahul', 'ACT-2', '2026-08-25T09:00:00Z'),
@@ -1340,19 +1341,20 @@ describe('SprintHealthDetailService.checkIns', () => {
       move('priya', 'ACT-2', '2026-08-26T05:00:00Z'),
     ]);
     const view = await service.checkIns('42');
-    expect(view!.days[0]).toEqual({ date: '2026-08-23', counted: false });
-    expect(view!.days[6]).toEqual({ date: '2026-08-29', counted: true });
+    expect(view!.days).toHaveLength(5);
+    expect(view!.days[0]).toEqual({ date: '2026-08-25', counted: true });
+    expect(view!.days[4]).toEqual({ date: '2026-08-29', counted: true });
     expect(view!.rows).toMatchObject([
       {
         developer: 'rahul',
         displayName: 'rahul',
-        counts: [null, null, 2, 0, 0, 0, 0],
+        counts: [2, 0, 0, 0, 0],
         total: 2,
       },
       {
         developer: 'priya',
         displayName: 'priya',
-        counts: [null, null, 0, 1, 0, 0, 0],
+        counts: [0, 1, 0, 0, 0],
         total: 1,
       },
     ]);
@@ -1365,7 +1367,7 @@ describe('SprintHealthDetailService.checkIns', () => {
     ]);
     const view = await service.checkIns('42');
     const changes = [{ from: 'To Do', to: 'Done' }];
-    expect(view!.rows[0].tickets[2]).toEqual([
+    expect(view!.rows[0].tickets[0]).toEqual([
       { key: 'ACT-2', title: 'Own sub-task', changes },
       { key: 'ACT-3', title: 'Carried sub-task', changes },
     ]);
@@ -1406,11 +1408,12 @@ describe('SprintHealthDetailService.checkIns', () => {
     });
   });
 
-  it('pages over the full sprint dates and reads nothing past today', async () => {
+  it('pages over the full sprint dates, split at the month, and reads nothing past today', async () => {
     const view = await service.checkIns('42', [], { page: 2 });
+    expect(view!.days.map((d) => d.date)).toEqual(['2026-08-30', '2026-08-31']);
     expect(view).toMatchObject({
       page: 2,
-      pageCount: 2,
+      pageCount: 3,
       sprintFrom: '2026-08-25',
       sprintTo: '2026-09-05',
     });
@@ -1541,7 +1544,7 @@ describe('SprintHealthDetailService.checkIns', () => {
       {
         developer: 'dev-priya',
         displayName: 'Priya Nair',
-        counts: [null, null, 1, 0, 0, 0, 0],
+        counts: [1, 0, 0, 0, 0],
         total: 1,
       },
     ]);
