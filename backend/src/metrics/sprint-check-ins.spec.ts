@@ -1,6 +1,7 @@
 import {
   buildCheckInRows,
   checkInWeek,
+  monthWeekPages,
   sprintDateBounds,
 } from './sprint-check-ins';
 
@@ -47,13 +48,19 @@ describe('sprintDateBounds', () => {
 });
 
 describe('checkInWeek', () => {
+  const dates = (w: { days: { date: string }[] }) => w.days.map((d) => d.date);
+  const span = (w: { days: { date: string }[] }) => [
+    w.days[0].date,
+    w.days[w.days.length - 1].date,
+  ];
+
   // 2026-12-06 is a Sunday.
   const sprint = { from: '2026-12-06', to: '2026-12-19' };
 
-  it('gives a 14-day sprint starting on a Sunday two Sunday-to-Saturday pages', () => {
+  it('gives a 14-day sprint starting on a Sunday two full Sunday-to-Saturday pages', () => {
     const first = checkInWeek(sprint, {}, 1, TODAY);
     expect(first).toMatchObject({ page: 1, pageCount: 2 });
-    expect(first.days.map((d) => d.date)).toEqual([
+    expect(dates(first)).toEqual([
       '2026-12-06',
       '2026-12-07',
       '2026-12-08',
@@ -63,11 +70,68 @@ describe('checkInWeek', () => {
       '2026-12-12',
     ]);
     expect(first.days.every((d) => d.counted)).toBe(true);
+    expect(span(checkInWeek(sprint, {}, 2, TODAY))).toEqual([
+      '2026-12-13',
+      '2026-12-19',
+    ]);
+  });
 
-    const second = checkInWeek(sprint, {}, 2, TODAY);
-    expect(second).toMatchObject({ page: 2, pageCount: 2 });
-    expect(second.days[0].date).toBe('2026-12-13');
-    expect(second.days[6].date).toBe('2026-12-19');
+  // 2026-12-17: a page holds one calendar month only. Sprint-26-12 runs
+  // Tue 1 Dec – Thu 31 Dec, so its first and last weeks are short.
+  it('cuts a one-month sprint at its ends — no columns before or after it', () => {
+    const month = { from: '2026-12-01', to: '2026-12-31' };
+    const pages = [1, 2, 3, 4, 5].map((n) =>
+      span(checkInWeek(month, {}, n, TODAY)),
+    );
+    expect(pages).toEqual([
+      ['2026-12-01', '2026-12-05'],
+      ['2026-12-06', '2026-12-12'],
+      ['2026-12-13', '2026-12-19'],
+      ['2026-12-20', '2026-12-26'],
+      ['2026-12-27', '2026-12-31'],
+    ]);
+    expect(checkInWeek(month, {}, 1, TODAY).pageCount).toBe(5);
+  });
+
+  it('splits a week that crosses into another month into two pages, losing no day', () => {
+    // Mon 16 Nov – Tue 15 Dec. The week of Sun 29 Nov holds Nov 29–30 and
+    // Dec 1–5: two pages.
+    const crossing = { from: '2026-11-16', to: '2026-12-15' };
+    const all = monthWeekPages(crossing.from, crossing.to);
+    expect(all).toEqual([
+      ['2026-11-16', '2026-11-21'],
+      ['2026-11-22', '2026-11-28'],
+      ['2026-11-29', '2026-11-30'],
+      ['2026-12-01', '2026-12-05'],
+      ['2026-12-06', '2026-12-12'],
+      ['2026-12-13', '2026-12-15'],
+    ]);
+    expect(checkInWeek(crossing, {}, 3, TODAY)).toMatchObject({
+      page: 3,
+      pageCount: 6,
+    });
+    expect(dates(checkInWeek(crossing, {}, 3, TODAY))).toEqual([
+      '2026-11-29',
+      '2026-11-30',
+    ]);
+    // Every sprint day is on exactly one page.
+    const covered = all.flatMap(([f, t]) => {
+      const out: string[] = [];
+      for (let d = Date.parse(f); d <= Date.parse(t); d += 86_400_000) {
+        out.push(new Date(d).toISOString().slice(0, 10));
+      }
+      return out;
+    });
+    expect(covered).toHaveLength(30);
+    expect(new Set(covered).size).toBe(30);
+  });
+
+  it('splits at a year end too', () => {
+    expect(monthWeekPages('2026-12-27', '2027-01-09')).toEqual([
+      ['2026-12-27', '2026-12-31'],
+      ['2027-01-01', '2027-01-02'],
+      ['2027-01-03', '2027-01-09'],
+    ]);
   });
 
   // The page count must not depend on how far into the sprint today is.
@@ -85,22 +149,15 @@ describe('checkInWeek', () => {
     ]);
   });
 
-  it('keeps Sunday-to-Saturday columns for a midweek start, marking days outside the sprint', () => {
+  it('starts a midweek sprint on its first day, not the Sunday before', () => {
     // Wed 9 Dec – Tue 22 Dec: 14 days touching three calendar weeks.
     const midweek = { from: '2026-12-09', to: '2026-12-22' };
     const first = checkInWeek(midweek, {}, 1, TODAY);
     expect(first.pageCount).toBe(3);
-    expect(first.days[0]).toEqual({ date: '2026-12-06', counted: false });
-    expect(first.days[3]).toEqual({ date: '2026-12-09', counted: true });
-    const last = checkInWeek(midweek, {}, 3, TODAY);
-    expect(last.days.map((d) => d.counted)).toEqual([
-      true,
-      true,
-      true,
-      false,
-      false,
-      false,
-      false,
+    expect(span(first)).toEqual(['2026-12-09', '2026-12-12']);
+    expect(span(checkInWeek(midweek, {}, 3, TODAY))).toEqual([
+      '2026-12-20',
+      '2026-12-22',
     ]);
   });
 
@@ -126,9 +183,7 @@ describe('checkInWeek', () => {
     (_, from, to, day) => {
       const week = checkInWeek(sprint, { from, to }, 1, TODAY);
       expect(week).toMatchObject({ from: day, to: day, pageCount: 1 });
-      expect(week.days.filter((d) => d.counted)).toEqual([
-        { date: day, counted: true },
-      ]);
+      expect(week.days).toEqual([{ date: day, counted: true }]);
     },
   );
 
@@ -140,15 +195,7 @@ describe('checkInWeek', () => {
       TODAY,
     );
     expect(week.pageCount).toBe(1);
-    expect(week.days.map((d) => d.counted)).toEqual([
-      false,
-      false,
-      true,
-      true,
-      false,
-      false,
-      false,
-    ]);
+    expect(dates(week)).toEqual(['2026-12-15', '2026-12-16']);
   });
 
   it('clamps a page past the end to the last one', () => {
@@ -191,7 +238,7 @@ describe('buildCheckInRows', () => {
       {
         developer: 'asha',
         displayName: 'ASHA',
-        counts: [null, 2, 0, 0, 0, 0, 0],
+        counts: [2, 0, 0, 0, 0, 0],
         total: 2,
       },
     ]);
@@ -214,13 +261,26 @@ describe('buildCheckInRows', () => {
       move('asha', 'ACT-1', '2026-12-07T18:29:59Z'), // 23:59:59 IST, Mon
       move('asha', 'ACT-1', '2026-12-07T18:30:00Z'), // 00:00:00 IST, Tue
     ]);
-    expect(rows[0].counts).toEqual([null, 1, 1, 0, 0, 0, 0]);
+    expect(rows[0].counts).toEqual([1, 1, 0, 0, 0, 0]);
   });
 
-  it('leaves days outside the range null and lists nobody who moved only then', () => {
+  it('lists nobody who moved only outside the page', () => {
     expect(
       buildCheckInRows(days, [move('asha', 'ACT-1', '2026-12-06T06:00:00Z')]),
     ).toEqual([]);
+  });
+
+  it('leaves days still to come null, never 0', () => {
+    const early = checkInWeek(
+      { from: '2026-12-07', to: '2026-12-12' },
+      {},
+      1,
+      '2026-12-08',
+    ).days;
+    const rows = buildCheckInRows(early, [
+      move('asha', 'ACT-1', '2026-12-08T04:00:00Z'),
+    ]);
+    expect(rows[0].counts).toEqual([0, 1, null, null, null, null]);
   });
 
   // The list behind each number: it has to hold exactly the tickets counted.
@@ -231,8 +291,7 @@ describe('buildCheckInRows', () => {
       move('asha', 'ACT-1', '2026-12-07T04:00:00Z', 'To Do', 'In Progress'),
       move('bala', 'ACT-1', '2026-12-07T05:00:00Z', 'In Progress', 'Blocked'),
     ]);
-    expect(row.tickets[0]).toBeNull();
-    expect(row.tickets[1]).toEqual([
+    expect(row.tickets[0]).toEqual([
       {
         key: 'ACT-1',
         title: 'Title ACT-1',
@@ -247,7 +306,7 @@ describe('buildCheckInRows', () => {
         changes: [{ from: 'To Do', to: 'In QA' }],
       },
     ]);
-    expect(row.tickets[2]).toEqual([]);
-    expect(row.counts[1]).toBe(row.tickets[1]!.length);
+    expect(row.tickets[1]).toEqual([]);
+    expect(row.counts[0]).toBe(row.tickets[0]!.length);
   });
 });

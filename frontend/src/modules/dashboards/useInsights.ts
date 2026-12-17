@@ -671,7 +671,7 @@ export interface QualityCheckView {
 export interface CheckInDay {
   /** IST date key. */
   date: string;
-  /** False outside the sprint or chosen range, or not reached yet. */
+  /** False for a day not reached yet — its counts are null, never 0. */
   counted: boolean;
 }
 
@@ -697,7 +697,10 @@ export interface CheckInRow {
 
 /** One Sunday-to-Saturday week of Daily check-ins (backend `sprint-check-ins.ts`). */
 export interface CheckInsView {
-  /** Always seven, Sunday to Saturday. */
+  /**
+   * The page's days, one to seven: a Sunday-to-Saturday week cut to the
+   * sprint and split where a month begins — never a day of another month.
+   */
   days: CheckInDay[];
   /** Sorted by `total` descending; `[]` when nobody moved a sub-task. */
   rows: CheckInRow[];
