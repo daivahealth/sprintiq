@@ -23,10 +23,11 @@ import { distinctCommitsBySha } from './commit-dedupe';
 import { candidateTicketKeys, ticketKeysByCommit } from './developer-tickets';
 import { isMergeCommit, partitionMerges } from './merge-commits';
 import {
-  AttributedMove,
   CheckInsView,
+  ListedMove,
   buildCheckInRows,
   checkInWeek,
+  scopeToPeopleList,
   sprintDateBounds,
 } from './sprint-check-ins';
 import { EffortsView, buildEfforts } from './sprint-efforts';
@@ -836,6 +837,11 @@ export class SprintHealthDetailService {
    * same figure as `productivity`'s `ticketsWorked`, which counts every item
    * type once per sprint; the two are not expected to agree. Who a person is
    * does agree: same Jira bridge, same exclusions.
+   *
+   * **Who the rows are** (2026-12-17, ADR-0014 amendment): everyone on Sprint
+   * Health → People, matched to Jira exactly as the Efforts page matches them
+   * (`scopeToPeopleList`). Only while that list is empty does the grid fall
+   * back to everyone who moved a sub-task.
    */
   async checkIns(
     sprintExternalId: string,
@@ -855,10 +861,11 @@ export class SprintHealthDetailService {
     const week = checkInWeek(bounds, request, request.page ?? 1, today);
     const counted = week.days.filter((d) => d.counted);
 
-    const [items, index, jiraIndex] = await Promise.all([
+    const [items, index, jiraIndex, people] = await Promise.all([
       this.planning.listItemsForSprint(tenantId, sprintExternalId, projects),
       this.identities.attributionIndex(tenantId),
       this.identities.jiraAssigneeIndex(tenantId),
+      this.people.resolve(tenantId),
     ]);
     const children = await this.planning.listSubtasksOf(
       tenantId,
@@ -923,7 +930,7 @@ export class SprintHealthDetailService {
       ...authors.values(),
     ]);
 
-    const moves: AttributedMove[] = [];
+    const moves: ListedMove[] = [];
     for (const t of transitions) {
       if (!t.authorLogin) {
         continue;
@@ -960,12 +967,29 @@ export class SprintHealthDetailService {
         fromStatus: t.fromStatus,
         toStatus: t.toStatus,
         transitionedAt: t.transitionedAt,
+        jiraLogin: t.authorLogin,
+        developer: bridged ?? undefined,
       });
     }
 
+    if (people.length > 0) {
+      const scoped = scopeToPeopleList({ days: week.days, moves, people });
+      return {
+        ...week,
+        rows: scoped.rows,
+        population: 'people_list',
+        roster: scoped.roster,
+        transitionsUncounted: scoped.transitionsUncounted,
+        sprintFrom: bounds.from,
+        sprintTo: bounds.to,
+      };
+    }
     return {
       ...week,
       rows: buildCheckInRows(week.days, moves),
+      population: 'everyone',
+      roster: null,
+      transitionsUncounted: 0,
       sprintFrom: bounds.from,
       sprintTo: bounds.to,
     };

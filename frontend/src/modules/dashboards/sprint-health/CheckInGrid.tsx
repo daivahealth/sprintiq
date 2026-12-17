@@ -10,8 +10,10 @@ import {
 } from '../useInsights';
 import { ErrorCard, LoadingCard } from '../widgets';
 import { statusPaths } from './check-in-changes';
+import { checkInNotes } from './check-in-format';
 import { dayHeader, sprintDaySpan } from './check-in-range';
 import { ListPager, ListSearch, usePagedList, type PagedList } from './ListPager';
+import { matchLabel } from './efforts-format';
 import { DevName, SectionTitle, Panel } from './parts';
 import { checkInBucket, formatDateRange, MOCKUP_HEAD, type CheckInBucket } from './presentation';
 
@@ -44,7 +46,10 @@ interface Frame {
  * month begins (2026-12-17), so a page holds one to seven days of one month.
  *
  * The server owns the calendar: this sends a page number and draws the days
- * that come back. The date box is read-only — the range is always the whole
+ * that come back. The rows are the people on Sprint Health → People
+ * (2026-12-17), matched to Jira as the Efforts page matches them; only while
+ * that list is empty are they everyone who moved a sub-task. The date box is
+ * read-only — the range is always the whole
  * sprint, chosen a week at a time with Prev/Next. It does no time zone or week
  * arithmetic of its own.
  */
@@ -84,24 +89,23 @@ export function CheckInGrid({
     setFrame({
       pageCount: d.pageCount,
       shown:
-        d.days.length > 0
-          ? { from: d.days[0].date, to: d.days[d.days.length - 1].date }
-          : null,
+        d.days.length > 0 ? { from: d.days[0].date, to: d.days[d.days.length - 1].date } : null,
     });
     // The server clamps a page past the end (the sprint was shortened).
     setPage(d.page);
   }, [d]);
 
   const daySpan = d
-    ? sprintDaySpan(d.days.map((day) => day.date), { from: d.from, to: d.to }, d.sprintFrom)
+    ? sprintDaySpan(
+        d.days.map((day) => day.date),
+        { from: d.from, to: d.to },
+        d.sprintFrom,
+      )
     : '';
 
   return (
     <section>
-      <SectionTitle
-        title="Daily check-ins"
-        echo="Jira sub-tasks worked per developer, per day"
-      />
+      <SectionTitle title="Daily check-ins" echo="Jira sub-tasks worked per developer, per day" />
 
       {frame && (
         <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
@@ -127,9 +131,7 @@ export function CheckInGrid({
             </Button>
             <span className="whitespace-nowrap text-sm text-fg-subtle">
               Week {page} of {frame.pageCount}
-              {daySpan && (
-                <span className="text-xs text-fg-faint"> · sprint days {daySpan}</span>
-              )}
+              {daySpan && <span className="text-xs text-fg-faint"> · sprint days {daySpan}</span>}
             </span>
             <Button
               variant="secondary"
@@ -151,9 +153,11 @@ export function CheckInGrid({
         <Panel>
           {d.rows.length === 0 ? (
             <p className="py-4 text-center text-sm text-fg-faint">
-              {d.days.some((day) => day.counted)
-                ? 'No sub-task status changes recorded this week.'
-                : 'These days have not happened yet.'}
+              {d.population === 'people_list'
+                ? 'Nobody on the Sprint Health people list can be shown.'
+                : d.days.some((day) => day.counted)
+                  ? 'No sub-task status changes recorded this week.'
+                  : 'These days have not happened yet.'}
             </p>
           ) : (
             <CheckInRows days={d.days} rows={d.rows} paged={paged} />
@@ -162,9 +166,16 @@ export function CheckInGrid({
           <p className="mt-3 text-xs text-fg-faint" title={RULE}>
             Sub-tasks only, each counted once per developer per day. Weeks run Sunday to Saturday
             within the sprint ({formatDateRange(d.sprintFrom, d.sprintTo)}), split where a month
-            begins. Totals cover only the days shown. Select a number to see its
-            sub-tasks and status changes.
+            begins. Totals cover only the days shown. Select a number to see its sub-tasks and
+            status changes.
           </p>
+          {checkInNotes(d).length > 0 && (
+            <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-fg-faint">
+              {checkInNotes(d).map((note) => (
+                <li key={note}>{note}</li>
+              ))}
+            </ul>
+          )}
         </Panel>
       )}
     </section>
@@ -244,42 +255,49 @@ function CheckInTable({
                 <td className="py-2 pr-4">
                   <DevName name={row.displayName} />
                 </td>
-                {row.counts.map((count, i) => {
-                  const box = cn(
-                    'inline-block min-w-[1.75rem] rounded px-1 py-0.5 tabular-nums',
-                    BUCKET_CLASS[checkInBucket(count ?? 0, max)],
-                  );
-                  const { weekday, date } = dayHeader(days[i].date);
-                  return (
-                    <td key={days[i].date} className="px-1 py-2 text-center">
-                      {/* Blank, not 0: the day is outside the range or still to come. */}
-                      {count === null ? (
-                        <span className="sr-only">Not counted</span>
-                      ) : count === 0 ? (
-                        <span className={box}>{count}</span>
-                      ) : (
-                        <button
-                          type="button"
-                          aria-expanded={openDay === i}
-                          aria-controls={openDay === i ? listId : undefined}
-                          aria-label={`${count} sub-task${count === 1 ? '' : 's'}, ${row.displayName}, ${weekday} ${date}`}
-                          onClick={() =>
-                            setOpen(openDay === i ? null : `${row.developer}|${days[i].date}`)
-                          }
-                          className={cn(
-                            box,
-                            'cursor-pointer outline-none hover:ring-2 hover:ring-brand/30 focus-visible:ring-2 focus-visible:ring-brand',
-                            openDay === i && 'ring-2 ring-brand',
-                          )}
-                        >
-                          {count}
-                        </button>
-                      )}
-                    </td>
-                  );
-                })}
+                {row.total === null ? (
+                  // A gap, not zeros: zeros would say this person moved nothing.
+                  <td colSpan={days.length} className="px-1 py-2 text-center text-xs text-fg-faint">
+                    {row.status ? matchLabel(row.status).gap : null}
+                  </td>
+                ) : (
+                  row.counts.map((count, i) => {
+                    const box = cn(
+                      'inline-block min-w-[1.75rem] rounded px-1 py-0.5 tabular-nums',
+                      BUCKET_CLASS[checkInBucket(count ?? 0, max)],
+                    );
+                    const { weekday, date } = dayHeader(days[i].date);
+                    return (
+                      <td key={days[i].date} className="px-1 py-2 text-center">
+                        {/* Blank, not 0: the day is outside the range or still to come. */}
+                        {count === null ? (
+                          <span className="sr-only">Not counted</span>
+                        ) : count === 0 ? (
+                          <span className={box}>{count}</span>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-expanded={openDay === i}
+                            aria-controls={openDay === i ? listId : undefined}
+                            aria-label={`${count} sub-task${count === 1 ? '' : 's'}, ${row.displayName}, ${weekday} ${date}`}
+                            onClick={() =>
+                              setOpen(openDay === i ? null : `${row.developer}|${days[i].date}`)
+                            }
+                            className={cn(
+                              box,
+                              'cursor-pointer outline-none hover:ring-2 hover:ring-brand/30 focus-visible:ring-2 focus-visible:ring-brand',
+                              openDay === i && 'ring-2 ring-brand',
+                            )}
+                          >
+                            {count}
+                          </button>
+                        )}
+                      </td>
+                    );
+                  })
+                )}
                 <td className="py-2 pl-2 text-center font-bold tabular-nums text-fg">
-                  {row.total}
+                  {row.total ?? '—'}
                 </td>
               </TableBodyRow>
               {openDay >= 0 && (

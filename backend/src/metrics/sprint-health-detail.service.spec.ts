@@ -6,6 +6,8 @@ import { PrismaService } from '../database/prisma.service';
 import { CodeService } from '../modules/code/code.service';
 import { PlanningService } from '../modules/planning/planning.service';
 import { SprintHealthDetailService } from './sprint-health-detail.service';
+import { ResolvedPerson } from './sprint-health-people';
+import { SprintHealthPeopleService } from './sprint-health-people.service';
 
 /** The sprint every test resolves '42' to, unless a test overrides the mock. */
 function defaultSprint() {
@@ -1253,6 +1255,7 @@ describe('SprintHealthDetailService.checkIns', () => {
   let tenantContext: jest.Mocked<TenantContextService>;
   let history: { findMany: jest.Mock };
   let correlation: jest.Mocked<CorrelationService>;
+  let people: { resolve: jest.Mock };
   let service: SprintHealthDetailService;
 
   // The fixture sprint runs Tue 25 Aug – Sat 5 Sep 2026; "now" is Mon 31 Aug.
@@ -1317,6 +1320,9 @@ describe('SprintHealthDetailService.checkIns', () => {
     } as unknown as jest.Mocked<TenantContextService>;
 
     history = { findMany: jest.fn().mockResolvedValue([]) };
+    // Empty by default: the grid keeps its everyone-who-moved population,
+    // which every test above the people-list block asserts.
+    people = { resolve: jest.fn().mockResolvedValue([]) };
 
     service = new SprintHealthDetailService(
       tenantContext,
@@ -1325,7 +1331,7 @@ describe('SprintHealthDetailService.checkIns', () => {
       {} as unknown as CodeService,
       identities,
       correlation,
-      {} as never,
+      people as unknown as SprintHealthPeopleService,
     );
   });
 
@@ -1491,6 +1497,78 @@ describe('SprintHealthDetailService.checkIns', () => {
       ),
     ]);
     expect((await service.checkIns('42'))!.rows).toEqual([]);
+  });
+
+  describe('scoped to the Sprint Health people list', () => {
+    const person = (over: Partial<ResolvedPerson>): ResolvedPerson => ({
+      id: 'p1',
+      name: 'Rahul Sharma',
+      jiraAccountId: null,
+      status: 'matched',
+      accountKeys: [],
+      jiraNames: [],
+      developer: null,
+      suppressed: null,
+      suggestions: [],
+      ...over,
+    });
+
+    it('shows the listed people under the name on the list, and counts everyone else as uncounted', async () => {
+      people.resolve.mockResolvedValue([
+        person({
+          id: 'p1',
+          name: 'Rahul Sharma',
+          accountKeys: ['login:rahul'],
+        }),
+        person({ id: 'p2', name: 'Asha K', status: 'unmatched' }),
+        person({ id: 'p3', name: 'Quiet One', accountKeys: ['login:quiet'] }),
+      ]);
+      history.findMany.mockResolvedValue([
+        move('rahul', 'ACT-2', '2026-08-25T04:00:00Z'),
+        move('priya', 'ACT-2', '2026-08-26T05:00:00Z'),
+      ]);
+
+      const view = await service.checkIns('42');
+
+      expect(people.resolve).toHaveBeenCalledWith('t1');
+      expect(view).toMatchObject({
+        population: 'people_list',
+        roster: { listed: 3, shown: 3, gaps: 1, suppressed: 0 },
+        transitionsUncounted: 1,
+      });
+      expect(
+        view!.rows.map((r) => [r.displayName, r.status, r.counts, r.total]),
+      ).toEqual([
+        ['Rahul Sharma', 'matched', [1, 0, 0, 0, 0], 1],
+        ['Quiet One', 'matched', [0, 0, 0, 0, 0], 0],
+        ['Asha K', 'unmatched', [null, null, null, null, null], null],
+      ]);
+    });
+
+    it('keeps the everyone-who-moved grid while the list is empty', async () => {
+      history.findMany.mockResolvedValue([
+        move('rahul', 'ACT-2', '2026-08-25T04:00:00Z'),
+      ]);
+      const view = await service.checkIns('42');
+      expect(view).toMatchObject({
+        population: 'everyone',
+        roster: null,
+        transitionsUncounted: 0,
+      });
+      expect(view!.rows.map((r) => r.developer)).toEqual(['rahul']);
+    });
+
+    it('reads the list for the calling tenant', async () => {
+      tenantContext.requireTenantId.mockReturnValue('t-other');
+      planning.findSprintByExternalId.mockImplementation(
+        async (tenantId: string, externalId: string) =>
+          tenantId === 't-other' && externalId === '42'
+            ? defaultSprint()
+            : null,
+      );
+      await service.checkIns('42');
+      expect(people.resolve).toHaveBeenCalledWith('t-other');
+    });
   });
 
   // Isolation is tested, not assumed.

@@ -1,4 +1,6 @@
 import { istDateKey } from '../common/time';
+import { jiraSourceKeyOf } from '../correlation/developer-identity.util';
+import { PersonMatchStatus, ResolvedPerson } from './sprint-health-people';
 
 /**
  * Sprint Health → Daily check-ins: the calendar and the counting, free of any
@@ -39,15 +41,26 @@ export interface CheckInRow {
   /**
    * Canonical developer id where the Jira author bridges to one (the same
    * identity `productivity` reports under), else the raw Jira author login.
+   * On the people list (`population: 'people_list'`): the entry's developer
+   * when settled, else `person:<entry id>`.
    */
   developer: string;
+  /** On the people list, the name as it stands on the list. */
   displayName: string;
+  /**
+   * Only with `population: 'people_list'`: how the entry matched Jira. Only
+   * `matched`/`pinned` carry counts; any other status is a gap row.
+   */
+  status?: PersonMatchStatus;
   /** Distinct sub-tasks moved, one entry per `days`; null where not counted. */
   counts: (number | null)[];
   /** The sub-tasks each count is made of, in the order first moved. */
   tickets: (CheckInTicket[] | null)[];
-  /** Sum of the visible days — a sub-task moved on two days counts twice. */
-  total: number;
+  /**
+   * Sum of the visible days — a sub-task moved on two days counts twice.
+   * `null` for a people-list gap row, whose `counts` are all null.
+   */
+  total: number | null;
 }
 
 export interface CheckInWeek {
@@ -65,8 +78,25 @@ export interface CheckInWeek {
 }
 
 export interface CheckInsView extends CheckInWeek {
-  /** Sorted by `total` descending — an activity picture, not a register. */
+  /**
+   * Sorted by `total` descending — an activity picture, not a register.
+   * People-list gap rows sort last, A–Z.
+   */
   rows: CheckInRow[];
+  /**
+   * Who the rows are (2026-12-17). `people_list`: everyone on Sprint Health →
+   * People, matched to Jira as the Efforts page matches them. `everyone`:
+   * everyone who moved a sub-task — only while that list is empty.
+   */
+  population: 'people_list' | 'everyone';
+  /** Present for `people_list`, `null` for `everyone`. */
+  roster: PeopleRoster | null;
+  /**
+   * Status changes on the page's days by people not shown: not on the list,
+   * suppressed, or a listed name with no settled Jira account. Always 0 for
+   * `everyone`.
+   */
+  transitionsUncounted: number;
   /** The sprint's own dates — what the date picker is limited to. */
   sprintFrom: string;
   sprintTo: string;
@@ -214,4 +244,148 @@ function anchorOf(key: string): number {
 
 function keyOf(anchor: number): string {
   return new Date(anchor).toISOString().slice(0, 10);
+}
+
+export interface PeopleRoster {
+  /** Active entries on Sprint Health's people list. */
+  listed: number;
+  /** Rows shown, gaps included. */
+  shown: number;
+  /** Shown entries with no settled Jira account — no counts. */
+  gaps: number;
+  /** Bots, admin exclusions, live Watchlist exclusions. Counted, never named. */
+  suppressed: number;
+}
+
+/** A move as `checkIns` attributed it, with the identities it was read from. */
+export interface ListedMove extends AttributedMove {
+  /** The Jira account id that made the change. */
+  jiraLogin: string;
+  /** The canonical developer it bridges to, if any. */
+  developer?: string;
+}
+
+const SETTLED: ReadonlySet<PersonMatchStatus> = new Set(['matched', 'pinned']);
+
+/**
+ * The grid scoped to Sprint Health's own people list (2026-12-17, ADR-0014
+ * amendment): the list's entries, matched to Jira by
+ * `resolveSprintHealthPeople` exactly as the Efforts page matches them.
+ *
+ *  - Suppressed entries (admin exclusions, bots, live Watchlist exclusions)
+ *    are counted in `roster.suppressed`, never named.
+ *  - Every other entry is a row, under the name on the list. A settled entry
+ *    with no moves reads 0 on the days that happened; an entry no Jira account
+ *    could be settled for is a gap row — counts and total null, never zeros.
+ *  - A move counts for the entry owning its Jira account (`accountKeys`), or
+ *    — when that account was never seen as an assignee or worklog author —
+ *    the entry whose developer the move bridges to. Anyone else's moves are
+ *    counted in `transitionsUncounted`, credited to no row.
+ *  - Order is the grid's own: busiest first; gaps last, A–Z.
+ */
+export function scopeToPeopleList(input: {
+  days: CheckInDay[];
+  moves: ListedMove[];
+  people: ResolvedPerson[];
+}): { rows: CheckInRow[]; roster: PeopleRoster; transitionsUncounted: number } {
+  let suppressed = 0;
+  const shown: ResolvedPerson[] = [];
+  for (const person of input.people) {
+    if (person.suppressed) {
+      suppressed++;
+    } else {
+      shown.push(person);
+    }
+  }
+
+  const rowKey = (person: ResolvedPerson) =>
+    SETTLED.has(person.status) && person.developer
+      ? person.developer
+      : `person:${person.id}`;
+  const byAccount = new Map<string, ResolvedPerson>();
+  const byDeveloper = new Map<string, ResolvedPerson>();
+  for (const person of shown) {
+    if (!SETTLED.has(person.status)) {
+      continue;
+    }
+    for (const key of person.accountKeys) {
+      byAccount.set(key, person);
+    }
+    if (person.developer) {
+      byDeveloper.set(person.developer, person);
+    }
+  }
+
+  const countedDays = new Set(
+    input.days.filter((d) => d.counted).map((d) => d.date),
+  );
+  let transitionsUncounted = 0;
+  const credited: AttributedMove[] = [];
+  for (const move of input.moves) {
+    const key = jiraSourceKeyOf({ login: move.jiraLogin });
+    const owner =
+      (key ? byAccount.get(key) : undefined) ??
+      (move.developer ? byDeveloper.get(move.developer) : undefined);
+    if (!owner) {
+      if (countedDays.has(istDateKey(move.transitionedAt))) {
+        transitionsUncounted++;
+      }
+      continue;
+    }
+    credited.push({ ...move, person: rowKey(owner), displayName: owner.name });
+  }
+
+  const status = new Map(shown.map((p) => [rowKey(p), p.status]));
+  const moved = buildCheckInRows(input.days, credited).map((row) => ({
+    ...row,
+    status: status.get(row.developer),
+  }));
+  const present = new Set(moved.map((row) => row.developer));
+  const quiet: CheckInRow[] = [];
+  const gaps: CheckInRow[] = [];
+  for (const person of shown) {
+    const key = rowKey(person);
+    if (present.has(key)) {
+      continue;
+    }
+    if (SETTLED.has(person.status)) {
+      quiet.push({
+        developer: key,
+        displayName: person.name,
+        status: person.status,
+        counts: input.days.map((d) => (d.counted ? 0 : null)),
+        tickets: input.days.map((d) => (d.counted ? [] : null)),
+        total: 0,
+      });
+    } else {
+      gaps.push({
+        developer: key,
+        displayName: person.name,
+        status: person.status,
+        counts: input.days.map(() => null),
+        tickets: input.days.map(() => null),
+        total: null,
+      });
+    }
+  }
+  const byName = (a: CheckInRow, b: CheckInRow) =>
+    a.displayName.localeCompare(b.displayName) ||
+    a.developer.localeCompare(b.developer);
+  const rows = [
+    ...[...moved, ...quiet].sort(
+      (a, b) => (b.total ?? 0) - (a.total ?? 0) || byName(a, b),
+    ),
+    ...gaps.sort(byName),
+  ];
+
+  return {
+    rows,
+    roster: {
+      listed: input.people.length,
+      shown: rows.length,
+      gaps: gaps.length,
+      suppressed,
+    },
+    transitionsUncounted,
+  };
 }
