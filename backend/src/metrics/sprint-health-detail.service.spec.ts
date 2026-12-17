@@ -1250,34 +1250,49 @@ describe('SprintHealthDetailService.qualityCheck when nothing has been released'
 describe('SprintHealthDetailService.checkIns', () => {
   let planning: jest.Mocked<PlanningService>;
   let identities: jest.Mocked<DeveloperIdentityService>;
-  let correlation: jest.Mocked<CorrelationService>;
   let tenantContext: jest.Mocked<TenantContextService>;
   let history: { findMany: jest.Mock };
-  let prisma: { issueStatusHistory: { findMany: jest.Mock } };
+  let correlation: jest.Mocked<CorrelationService>;
   let service: SprintHealthDetailService;
+
+  // The fixture sprint runs Tue 25 Aug – Sat 5 Sep 2026; "now" is Mon 31 Aug.
+  // Page one is therefore Sun 23 – Sat 29 Aug, with Sun and Mon uncounted.
+  const move = (
+    authorLogin: string | null,
+    externalKey: string,
+    at: string,
+    authorName: string | null = authorLogin,
+  ) => ({
+    authorLogin,
+    authorName,
+    externalKey,
+    fromStatus: 'To Do',
+    toStatus: 'Done',
+    transitionedAt: new Date(at),
+  });
 
   beforeEach(() => {
     jest.useFakeTimers();
-    jest.setSystemTime(new Date('2026-08-31T00:00:00.000Z'));
+    jest.setSystemTime(new Date('2026-08-31T06:00:00.000Z'));
 
     planning = {
       findSprintByExternalId: jest.fn(
         async (tenantId: string, externalId: string) =>
           tenantId === 't1' && externalId === '42' ? defaultSprint() : null,
       ),
-      listSprints: jest.fn().mockResolvedValue([]),
-      listItemsForSprint: jest
+      listItemsForSprint: jest.fn().mockResolvedValue([
+        { externalKey: 'ACT-1', type: 'story' },
+        { externalKey: 'ACT-2', type: 'subtask', title: 'Own sub-task' },
+      ]),
+      listSubtasksOf: jest
         .fn()
         .mockResolvedValue([
-          { externalKey: 'ACT-1' },
-          { externalKey: 'ACT-2' },
+          { externalKey: 'ACT-3', type: 'subtask', title: 'Carried sub-task' },
         ]),
     } as unknown as jest.Mocked<PlanningService>;
 
-    // Empty by default: no Jira login/name bridges to a canonical developer,
-    // so every transition falls back to its raw `authorLogin` — identical to
-    // this file's behaviour before the identity-resolution fix, unless a
-    // test below overrides these to exercise the bridge itself.
+    // No Jira login/name bridges to a canonical developer by default, so a
+    // transition falls back to its raw `authorLogin`.
     identities = {
       attributionIndex: jest.fn().mockResolvedValue({
         byLogin: new Map<string, string>(),
@@ -1289,26 +1304,22 @@ describe('SprintHealthDetailService.checkIns', () => {
         byDeveloper: new Map<string, { logins: string[]; names: string[] }>(),
         assignees: { observed: 0, matched: 0, unmatched: 0 },
       }),
+      resolveJiraPeople: jest.fn().mockResolvedValue(new Map()),
     } as unknown as jest.Mocked<DeveloperIdentityService>;
 
     correlation = {
-      prRefsByStoryId: jest
-        .fn()
-        .mockResolvedValue(new Map([['story-1', ['7001#1']]])),
+      prRefsByStoryId: jest.fn(),
     } as unknown as jest.Mocked<CorrelationService>;
 
     tenantContext = {
       requireTenantId: jest.fn().mockReturnValue('t1'),
     } as unknown as jest.Mocked<TenantContextService>;
 
-    history = {
-      findMany: jest.fn().mockResolvedValue([]),
-    };
-    prisma = { issueStatusHistory: history };
+    history = { findMany: jest.fn().mockResolvedValue([]) };
 
     service = new SprintHealthDetailService(
       tenantContext,
-      prisma as unknown as PrismaService,
+      { issueStatusHistory: history } as unknown as PrismaService,
       planning,
       {} as unknown as CodeService,
       identities,
@@ -1321,191 +1332,198 @@ describe('SprintHealthDetailService.checkIns', () => {
     jest.useRealTimers();
   });
 
-  it('buckets transitions per developer per IST day', async () => {
+  it('counts distinct tickets per developer per day, Sunday to Saturday', async () => {
     history.findMany.mockResolvedValue([
-      {
-        authorLogin: 'rahul',
-        authorName: 'Rahul S.',
-        transitionedAt: new Date('2026-08-25T04:00:00Z'),
-      },
-      {
-        authorLogin: 'rahul',
-        authorName: 'Rahul S.',
-        transitionedAt: new Date('2026-08-25T09:00:00Z'),
-      },
-      {
-        authorLogin: 'priya',
-        authorName: 'Priya N.',
-        transitionedAt: new Date('2026-08-26T05:00:00Z'),
-      },
+      move('rahul', 'ACT-2', '2026-08-25T04:00:00Z'),
+      move('rahul', 'ACT-2', '2026-08-25T09:00:00Z'),
+      move('rahul', 'ACT-3', '2026-08-25T09:00:00Z'),
+      move('priya', 'ACT-2', '2026-08-26T05:00:00Z'),
     ]);
-    const view = await service.checkIns(
-      '42',
-      [],
-      new Date('2026-08-25'),
-      new Date('2026-08-26'),
-    );
-
-    expect(view!.days).toEqual(['2026-08-25', '2026-08-26']);
-    expect(view!.rows).toEqual([
-      { developer: 'rahul', displayName: 'Rahul S.', counts: [2, 0], total: 2 },
-      { developer: 'priya', displayName: 'Priya N.', counts: [0, 1], total: 1 },
+    const view = await service.checkIns('42');
+    expect(view!.days[0]).toEqual({ date: '2026-08-23', counted: false });
+    expect(view!.days[6]).toEqual({ date: '2026-08-29', counted: true });
+    expect(view!.rows).toMatchObject([
+      {
+        developer: 'rahul',
+        displayName: 'rahul',
+        counts: [null, null, 2, 0, 0, 0, 0],
+        total: 2,
+      },
+      {
+        developer: 'priya',
+        displayName: 'priya',
+        counts: [null, null, 0, 1, 0, 0, 0],
+        total: 1,
+      },
     ]);
   });
 
-  // 18:30 UTC is the next IST day. Bucketing this in UTC would put a Monday
-  // evening check-in on Monday for this board and Tuesday on every other one.
-  it('uses the IST day boundary, like every other daily series', async () => {
+  it('names the tickets behind each number, with titles and statuses', async () => {
     history.findMany.mockResolvedValue([
-      {
-        authorLogin: 'rahul',
-        authorName: 'Rahul S.',
-        transitionedAt: new Date('2026-08-25T19:00:00Z'),
-      },
+      move('rahul', 'ACT-2', '2026-08-25T04:00:00Z'),
+      move('rahul', 'ACT-3', '2026-08-25T09:00:00Z'),
     ]);
-    const view = await service.checkIns(
-      '42',
-      [],
-      new Date('2026-08-25'),
-      new Date('2026-08-26'),
-    );
-    expect(view!.rows[0].counts).toEqual([0, 1]);
-  });
-
-  it('clamps the requested range to the sprint own days', async () => {
-    // Sprint runs 2026-08-25 → 2026-09-05; caller asks for all of August.
-    const view = await service.checkIns(
-      '42',
-      [],
-      new Date('2026-08-01'),
-      new Date('2026-08-31'),
-    );
-    expect(view!.days[0]).toBe('2026-08-25');
-  });
-
-  it('defaults to the first seven sprint days when no range is given', async () => {
     const view = await service.checkIns('42');
-    expect(view!.days).toHaveLength(7);
-    expect(view!.days[0]).toBe('2026-08-25');
+    const changes = [{ from: 'To Do', to: 'Done' }];
+    expect(view!.rows[0].tickets[2]).toEqual([
+      { key: 'ACT-2', title: 'Own sub-task', changes },
+      { key: 'ACT-3', title: 'Carried sub-task', changes },
+    ]);
   });
 
-  // A stale link, a hand-edited URL, or a pager page built from the wrong
-  // bounds must degrade to the nearest valid days, not invert into a
-  // column-less grid: `end` was previously derived independently of
-  // `start`'s clamp, so a range entirely past the elapsed window (2026-08-31,
-  // "now" for this fixture) put `start > end` and `dayKeysBetween` returned
-  // `[]`.
-  it('degrades a range entirely after the elapsed window to its last day, not an empty grid', async () => {
-    const view = await service.checkIns(
-      '42',
-      [],
-      new Date('2026-09-02'),
-      new Date('2026-09-04'),
-    );
-    expect(view!.days).toEqual(['2026-08-31']);
+  // Sub-tasks only (2026-12-16). A carried-over sub-task can keep its previous
+  // sprint's id, so the parent link places it as well as its own sprint.
+  it('reads only sub-tasks: the sprint’s own plus those of its items', async () => {
+    await service.checkIns('42', ['ACT']);
+    expect(planning.listItemsForSprint).toHaveBeenCalledWith('t1', '42', [
+      'ACT',
+    ]);
+    expect(planning.listSubtasksOf).toHaveBeenCalledWith('t1', [
+      'ACT-1',
+      'ACT-2',
+    ]);
+    expect(history.findMany.mock.calls[0][0].where.externalKey).toEqual({
+      in: ['ACT-2', 'ACT-3'],
+    });
   });
 
-  // The same inversion, symmetrically, for a range entirely before the
-  // sprint started.
-  it('degrades a range entirely before the sprint start to its first day, not an empty grid', async () => {
-    const view = await service.checkIns(
-      '42',
-      [],
-      new Date('2026-08-01'),
-      new Date('2026-08-10'),
-    );
-    expect(view!.days).toEqual(['2026-08-25']);
-  });
-
-  // `sprintFrom`/`sprintTo` are the ELAPSED window, not the sprint's full
-  // planned bounds (endAt is 2026-09-05, well past "now"): the pager builds
-  // its pages from these two fields, so a page for days that have not
-  // happened yet must never be offered.
-  it('reports the elapsed window, not the full sprint bounds, for a running sprint', async () => {
-    const view = await service.checkIns('42');
-    expect(view!.sprintFrom).toBe('2026-08-25');
-    expect(view!.sprintTo).toBe('2026-08-31');
-  });
-
-  it('returns an empty row set, not null, for a sprint nobody moved a ticket in', async () => {
-    history.findMany.mockResolvedValue([]);
-    const view = await service.checkIns('42');
-    expect(view!.rows).toEqual([]);
-    expect(view!.days).toHaveLength(7);
-  });
-
-  // Same population as productivity/qualityCheck: scoped to THIS SPRINT'S
-  // OWN item keys, skipped entirely when there are none.
-  it('skips the read and returns an empty row set when the sprint has no items', async () => {
-    planning.listItemsForSprint.mockResolvedValue([]);
+  it('skips the read when the sprint has no sub-tasks', async () => {
+    planning.listItemsForSprint.mockResolvedValue([
+      { externalKey: 'ACT-1', type: 'story' },
+    ] as never);
+    planning.listSubtasksOf.mockResolvedValue([]);
     const view = await service.checkIns('42');
     expect(history.findMany).not.toHaveBeenCalled();
     expect(view!.rows).toEqual([]);
   });
 
-  // Isolation is tested, not assumed — same pattern as commitActivity,
-  // productivity and qualityCheck above.
+  // The fixture sprint starts 05:30 IST on the 25th; the whole day counts.
+  it('queries whole IST days, bounded by the sprint’s first day', async () => {
+    await service.checkIns('42');
+    expect(history.findMany.mock.calls[0][0].where.transitionedAt).toEqual({
+      gte: new Date('2026-08-25T00:00:00.000+05:30'),
+      lte: new Date('2026-08-29T23:59:59.999+05:30'),
+    });
+  });
+
+  it('pages over the full sprint dates and reads nothing past today', async () => {
+    const view = await service.checkIns('42', [], { page: 2 });
+    expect(view).toMatchObject({
+      page: 2,
+      pageCount: 2,
+      sprintFrom: '2026-08-25',
+      sprintTo: '2026-09-05',
+    });
+    expect(history.findMany.mock.calls[0][0].where.transitionedAt).toEqual({
+      gte: new Date('2026-08-30T00:00:00.000+05:30'),
+      lte: new Date('2026-08-31T23:59:59.999+05:30'),
+    });
+  });
+
+  it('reads nothing for a week wholly in the future', async () => {
+    jest.setSystemTime(new Date('2026-08-26T06:00:00.000Z'));
+    const view = await service.checkIns('42', [], { page: 2 });
+    expect(history.findMany).not.toHaveBeenCalled();
+    expect(view!.days.every((d) => !d.counted)).toBe(true);
+  });
+
+  // Who the bridge resolves to a bot, a deprovisioned or an excluded GitHub
+  // developer is off the grid, as on the productivity table.
+  it('hides bridged bots, deprovisioned and admin-excluded developers', async () => {
+    const hash = '1a824967e10493200d5a7ee2d91b87_athma';
+    identities.jiraAssigneeIndex.mockResolvedValue({
+      byDeveloper: new Map([
+        ['dependabot[bot]', { logins: ['acc-bot'], names: [] }],
+        [hash, { logins: ['acc-gone'], names: [] }],
+        ['shared-account', { logins: ['acc-shared'], names: [] }],
+      ]),
+      assignees: { observed: 3, matched: 3, unmatched: 0 },
+    });
+    identities.attributionIndex.mockResolvedValue({
+      byLogin: new Map<string, string>(),
+      byEmail: new Map<string, string>(),
+      displayNames: new Map<string, string>(),
+      excluded: new Set(['shared-account']),
+    });
+    history.findMany.mockResolvedValue(
+      ['acc-bot', 'acc-gone', 'acc-shared', null, 'acc-rahul'].map((login) =>
+        move(login, 'ACT-2', '2026-08-25T04:00:00Z'),
+      ),
+    );
+    const view = await service.checkIns('42');
+    expect(view!.rows.map((r) => r.developer)).toEqual(['acc-rahul']);
+  });
+
+  // Classic Atlassian account ids are 24 hex characters — the same shape as a
+  // deprovisioned GitHub login, which they are not.
+  it('keeps an unbridged person whose Jira account id is all hex', async () => {
+    history.findMany.mockResolvedValue([
+      move('5b10ac8d82e05b22cc7d4ef5', 'ACT-2', '2026-08-25T04:00:00Z', 'Asha'),
+    ]);
+    const view = await service.checkIns('42');
+    expect(view!.rows.map((r) => r.displayName)).toEqual(['Asha']);
+  });
+
+  it('hides a Jira account an admin excluded, though it bridges to nobody', async () => {
+    identities.resolveJiraPeople.mockResolvedValue(
+      new Map([['login:712020:abc', { developer: null, excluded: true }]]),
+    );
+    history.findMany.mockResolvedValue([
+      move('712020:abc', 'ACT-2', '2026-08-25T04:00:00Z', 'QA Shared'),
+    ]);
+    const view = await service.checkIns('42');
+    expect(identities.resolveJiraPeople).toHaveBeenCalledWith('t1', [
+      { login: '712020:abc', name: 'QA Shared' },
+    ]);
+    expect(view!.rows).toEqual([]);
+  });
+
+  it('hides Jira’s own automation, whose account id says nothing', async () => {
+    history.findMany.mockResolvedValue([
+      move(
+        '557058:f581',
+        'ACT-2',
+        '2026-08-25T04:00:00Z',
+        'Automation for Jira',
+      ),
+    ]);
+    expect((await service.checkIns('42'))!.rows).toEqual([]);
+  });
+
+  // Isolation is tested, not assumed.
   it('scopes every query by the tenant from the request context', async () => {
     tenantContext.requireTenantId.mockReturnValue('t-other');
     planning.findSprintByExternalId.mockImplementation(
       async (tenantId: string, externalId: string) =>
         tenantId === 't-other' && externalId === '42' ? defaultSprint() : null,
     );
-
     await service.checkIns('42');
-
-    expect(planning.findSprintByExternalId).toHaveBeenCalledWith(
-      't-other',
-      '42',
-    );
     expect(planning.listItemsForSprint).toHaveBeenCalledWith(
       't-other',
       '42',
       [],
     );
+    expect(planning.listSubtasksOf).toHaveBeenCalledWith(
+      't-other',
+      expect.any(Array),
+    );
     expect(identities.attributionIndex).toHaveBeenCalledWith('t-other');
     expect(identities.jiraAssigneeIndex).toHaveBeenCalledWith('t-other');
-    expect(history.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ tenantId: 't-other' }),
-      }),
-    );
+    expect(history.findMany.mock.calls[0][0].where.tenantId).toBe('t-other');
   });
 
-  // This panel reads only Jira data over the sprint's own dates, so it must
-  // never pay for the ticket-linked GitHub read (`linkedWork`), which would
-  // otherwise run once per page flip for no reason.
   it('never reads ticket-linked GitHub work, which this panel does not need', async () => {
     await service.checkIns('42');
     expect(correlation.prRefsByStoryId).not.toHaveBeenCalled();
   });
 
-  // The bug this file had no test for: the controller converts an IST
-  // date-key range into IST-day instants (`istDayStart`/`istDayEnd`) before
-  // calling this method, and this asserts THIS SERVICE passes those exact
-  // instants through to the query — not a UTC-shifted reinterpretation of
-  // them. Both fall inside the sprint's elapsed window (2026-08-25 through
-  // "now" 2026-08-31) so clamping is a no-op and cannot mask a bug here.
-  it('passes the exact from/to instants through to issueStatusHistory.findMany', async () => {
-    const from = new Date('2026-08-26T00:00:00.000+05:30'); // istDayStart('2026-08-26')
-    const to = new Date('2026-08-27T23:59:59.999+05:30'); // istDayEnd('2026-08-27')
-    await service.checkIns('42', [], from, to);
-    expect(history.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          transitionedAt: { gte: from, lte: to },
-        }),
-      }),
-    );
-  });
-
-  // The identity-resolution fix: `checkIns` used to key rows on the raw
-  // `authorLogin`, while `productivity` resolves the same Jira login through
-  // the canonical-developer bridge — so the same person could appear under
-  // two different names across the two panels. Both must now agree.
-  it('resolves the same canonical developer id and display name productivity would report', async () => {
+  // Two Jira accounts bridged to one developer are one person: the same
+  // ticket moved from both on one day still counts once.
+  it('resolves the developer productivity would report before counting', async () => {
     identities.jiraAssigneeIndex.mockResolvedValue({
-      byDeveloper: new Map([['dev-priya', { logins: ['priya.n'], names: [] }]]),
+      byDeveloper: new Map([
+        ['dev-priya', { logins: ['priya.n'], names: ['Priya N'] }],
+      ]),
       assignees: { observed: 1, matched: 1, unmatched: 0 },
     });
     identities.attributionIndex.mockResolvedValue({
@@ -1515,53 +1533,23 @@ describe('SprintHealthDetailService.checkIns', () => {
       excluded: new Set<string>(),
     });
     history.findMany.mockResolvedValue([
-      {
-        authorLogin: 'priya.n',
-        authorName: 'priya.n', // the raw Jira name, distinct from the GitHub display name
-        transitionedAt: new Date('2026-08-25T04:00:00Z'),
-      },
+      move('priya.n', 'ACT-2', '2026-08-25T04:00:00Z'),
+      move('old-priya', 'ACT-2', '2026-08-25T05:00:00Z', 'Priya N'),
     ]);
-
     const view = await service.checkIns('42');
-
-    expect(view!.rows).toEqual([
+    expect(view!.rows).toMatchObject([
       {
         developer: 'dev-priya',
         displayName: 'Priya Nair',
-        counts: [1, 0, 0, 0, 0, 0, 0],
+        counts: [null, null, 1, 0, 0, 0, 0],
         total: 1,
       },
     ]);
   });
 
-  // A transition from someone with no recorded Jira bridge must still show
-  // on the grid — falling back to the raw login, not disappearing, the same
-  // conservative posture `productivity`'s reverse lookup describes.
-  it('falls back to the raw Jira login when no identity bridge exists', async () => {
-    history.findMany.mockResolvedValue([
-      {
-        authorLogin: 'unbridged.dev',
-        authorName: 'Unbridged Dev',
-        transitionedAt: new Date('2026-08-25T04:00:00Z'),
-      },
-    ]);
-    const view = await service.checkIns('42');
-    expect(view!.rows[0]).toMatchObject({
-      developer: 'unbridged.dev',
-      displayName: 'Unbridged Dev',
-    });
-  });
-
   it('returns null for a sprint id belonging to another tenant', async () => {
     tenantContext.requireTenantId.mockReturnValue('t-other');
-
-    const view = await service.checkIns('42');
-
-    expect(planning.findSprintByExternalId).toHaveBeenCalledWith(
-      't-other',
-      '42',
-    );
-    expect(view).toBeNull();
+    expect(await service.checkIns('42')).toBeNull();
     expect(planning.listItemsForSprint).not.toHaveBeenCalled();
     expect(history.findMany).not.toHaveBeenCalled();
   });

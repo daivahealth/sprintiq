@@ -379,6 +379,20 @@ export function isBotDeveloper(
 }
 
 /**
+ * Whether a Jira display name is Jira's own automation. Its account id is as
+ * opaque as a person's and the changelog carries no account type we store, so
+ * the name is all there is. Exact names only: a fuzzy match could hide a person.
+ */
+const JIRA_AUTOMATION_NAMES = new Set([
+  'automation for jira',
+  'jira automation',
+]);
+
+export function isJiraAutomation(name: string | null | undefined): boolean {
+  return JIRA_AUTOMATION_NAMES.has((name ?? '').trim().toLowerCase());
+}
+
+/**
  * Emails that identify a platform rather than a person. `noreply` addresses are
  * GitHub's own privacy proxy: `<id>+<login>@users.noreply.github.com` encodes
  * the login (so it resolves anyway, via the login) but a bare

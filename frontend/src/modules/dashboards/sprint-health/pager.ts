@@ -1,4 +1,8 @@
-/** One page of the check-ins grid: an IST date range and its display label. */
+/**
+ * One page of the Efforts grid: an IST date range and its display label.
+ * Daily check-ins no longer uses this — its weeks run Sunday to Saturday and
+ * come from the server (`backend/src/metrics/sprint-check-ins.ts`).
+ */
 export interface CheckInPage {
   from: string;
   to: string;
@@ -13,16 +17,16 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const PAGE_DAYS = 7;
 
 /**
- * Splits a sprint's elapsed window into seven-day pages for the check-ins
- * grid.
+ * Splits a sprint's elapsed window into seven-day pages for the
+ * Efforts grid.
  *
  * `sprintFrom`/`sprintTo` MUST be the elapsed window the backend reports
- * (`CheckInsView.sprintFrom`/`sprintTo` — `min(sprint.endAt, now)`), not the
+ * (`EffortsView.sprintFrom`/`sprintTo` — `min(sprint.endAt, now)`), not the
  * sprint's full planned bounds. Built from full bounds, this would offer a
  * page for days a running sprint hasn't reached yet; the backend clamps such
  * a request to a window with no data, and the grid comes back empty.
  *
- * Both are IST date keys (`YYYY-MM-DD`), the same unit as `CheckInsView.days`
+ * Both are IST date keys (`YYYY-MM-DD`), the same unit as `EffortsView.days`
  * — NOT ISO instants. This function does no timezone conversion of its own:
  * it parses each key as UTC midnight purely as a stable anchor for day-count
  * arithmetic, and every value it returns is sliced back to the same

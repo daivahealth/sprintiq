@@ -37,7 +37,7 @@ export interface EffortsView {
   days: string[];
   /** A–Z by the name on the list. Never ordered by any figure. */
   rows: EffortRow[];
-  /** Same meaning and unit as `CheckInsView.sprintFrom`/`sprintTo`. */
+  /** The ELAPSED window as IST date keys — its end is `min(sprint end, now)`. */
   sprintFrom: string | null;
   sprintTo: string | null;
   /**

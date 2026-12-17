@@ -1,25 +1,18 @@
-import { CalendarDays } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
-import { Button, TableBodyRow, TableHeadRow } from '../../../components/ui';
+import { Fragment, useEffect, useState } from 'react';
+import { Button, Field, Input, TableBodyRow, TableHeadRow } from '../../../components/ui';
 import { cn } from '../../../lib/utils';
-import { useSprintCheckIns, type CheckInRow } from '../useInsights';
+import {
+  useSprintCheckIns,
+  type CheckInDay,
+  type CheckInRow,
+  type CheckInTicket,
+} from '../useInsights';
 import { ErrorCard, LoadingCard } from '../widgets';
-import { ListPager, ListSearch, usePagedList } from './ListPager';
-import { checkInPages } from './pager';
+import { statusPaths } from './check-in-changes';
+import { dayHeader, isWithinSprint, sprintDaySpan, type DateRange } from './check-in-range';
+import { ListPager, ListSearch, usePagedList, type PagedList } from './ListPager';
 import { DevName, SectionTitle, Panel } from './parts';
 import { checkInBucket, formatDateRange, MOCKUP_HEAD, type CheckInBucket } from './presentation';
-
-/**
- * IST date key ("2026-08-14") -> "Thu 14". No month: a page never spans more
- * than a week, so the month never changes mid-header and would only be noise.
- * Built by hand rather than with `{ weekday, day }` options, whose order
- * follows the browser locale ("14 Thu" in en-IN).
- */
-function formatDayHeader(dateKey: string): string {
-  const d = new Date(`${dateKey}T00:00:00.000Z`);
-  const weekday = d.toLocaleDateString(undefined, { weekday: 'short', timeZone: 'UTC' });
-  return `${weekday} ${d.getUTCDate()}`;
-}
 
 /**
  * Cell weight relative to the busiest cell in the current week (all
@@ -34,31 +27,22 @@ const BUCKET_CLASS: Record<CheckInBucket, string> = {
   high: 'bg-success-bg font-bold text-success-fg',
 };
 
+const RULE =
+  'A sub-task counts once per developer per day, however many times its status changed that day. Days are IST. Credited to whoever changed the status, who is not always the assignee. Other item types are not counted.';
+
+/** What the pager and picker need, kept while the next week loads. */
+interface Frame {
+  sprint: DateRange;
+  pageCount: number;
+}
+
 /**
- * Sprint Health §Daily check-ins — ticket movement per developer per IST day,
- * paged seven days at a time within the sprint's own elapsed window
- * (`sprint-health-detail.service.ts#checkIns`, `./pager#checkInPages`).
+ * Sprint Health §Daily check-ins — sub-tasks moved per developer per IST day,
+ * one Sunday-to-Saturday week per page.
  *
- * `sprint` is the only input this component needs. The elapsed window that
- * `checkInPages` requires (`CheckInsView.sprintFrom`/`sprintTo`) has no
- * legitimate source OUTSIDE this component: `SprintSummary.startAt`/`endAt`
- * are the sprint's PLANNED bounds, which `./pager` documents as the wrong
- * input — they would offer pages for days a running sprint has not reached
- * yet, and the backend clamps such a request to nothing. Computing
- * `min(endAt, now)` on the client would put timezone math back on the
- * client, which this codebase forbids outright. So the grid fetches once
- * with `from`/`to` unset — the backend already defaults to the sprint's
- * first seven elapsed days and returns `sprintFrom`/`sprintTo` on every
- * response — and derives its own pages from that response.
- *
- * `page === null` means "no explicit page yet": the hook is still called
- * with `from`/`to` unset, which is also exactly page one. That does NOT mean
- * the bootstrap fetch is safe from a second cache key forever, though: a
- * Prev/Next round trip (Next to page one, then Prev back to page zero) sets
- * `page` to the explicit index `0`, and `current` then resolves to page
- * zero's own concrete `from`/`to` — a different cache key from the initial
- * unset-bounds bootstrap call, so paging forward and back re-fetches rather
- * than reusing the bootstrap result.
+ * The server owns the calendar: this sends a page number and, when the reader
+ * narrows it, a date range, and draws the seven days that come back. It does
+ * no time zone or week arithmetic of its own.
  */
 export function CheckInGrid({
   sprint,
@@ -68,109 +52,96 @@ export function CheckInGrid({
   /** Projects selected on the board — this sprint can span 25 of them. */
   projects: string[];
 }) {
-  const [page, setPage] = useState<number | null>(null);
-  const [bounds, setBounds] = useState<{ from: string; to: string } | null>(null);
+  const [page, setPage] = useState(1);
+  /** Null means the whole sprint. */
+  const [range, setRange] = useState<DateRange | null>(null);
+  const [frame, setFrame] = useState<Frame | null>(null);
 
-  // Reset during render, not in an effect: an effect would fire one frame
-  // AFTER the sprint prop already changed, so the hook below would fetch one
-  // stale combination (the old page/bounds against the new sprint) before
-  // correcting itself. Adjusting here means that combination is never
-  // requested at all. (https://react.dev/learn/you-might-not-need-an-effect
-  // — "Adjusting state when a prop changes".)
+  // Reset during render, not in an effect: an effect would let the hook below
+  // fetch the old page against the new sprint first.
+  // (https://react.dev/learn/you-might-not-need-an-effect)
   const [trackedSprint, setTrackedSprint] = useState(sprint);
   if (sprint !== trackedSprint) {
     setTrackedSprint(sprint);
-    setPage(null);
-    setBounds(null);
+    setPage(1);
+    setRange(null);
+    setFrame(null);
   }
 
-  const pages = useMemo(
-    () => (bounds ? checkInPages(bounds.from, bounds.to) : []),
-    [bounds],
-  );
-  const current = page === null ? undefined : pages[page];
-
-  const query = useSprintCheckIns(
-    sprint,
-    projects,
-    current?.from ?? null,
-    current?.to ?? null,
-  );
+  const query = useSprintCheckIns(sprint, projects, range, page);
   const d = query.data;
+  // Held here, not in CheckInRows, which unmounts while a week loads: the
+  // search and developer page must survive Prev/Next.
+  const paged = usePagedList(
+    d?.rows ?? [],
+    `${sprint}|${projects.join(',')}`,
+    (r) => r.displayName,
+  );
 
-  // Learn the elapsed window from whichever response lands — bootstrap or a
-  // later explicit page — and keep it in sync if a running sprint's window
-  // has grown since the last fetch.
   useEffect(() => {
-    if (d?.sprintFrom && d?.sprintTo) {
-      const sprintFrom = d.sprintFrom;
-      const sprintTo = d.sprintTo;
-      setBounds((prev) =>
-        prev && prev.from === sprintFrom && prev.to === sprintTo
-          ? prev
-          : { from: sprintFrom, to: sprintTo },
-      );
-    }
-  }, [d?.sprintFrom, d?.sprintTo]);
+    if (!d) return;
+    setFrame({
+      sprint: { from: d.sprintFrom, to: d.sprintTo },
+      pageCount: d.pageCount,
+    });
+    // The server clamps a page past the end (the sprint was shortened).
+    setPage(d.page);
+  }, [d]);
 
-  const activePage = page ?? 0;
-  const active = current ?? pages[0];
-  const shownRange =
-    d && d.days.length > 0
-      ? formatDateRange(d.days[0], d.days[d.days.length - 1])
-      : null;
+  const selectRange = (next: DateRange | null) => {
+    setRange(next);
+    setPage(1);
+  };
+
+  const daySpan = d
+    ? sprintDaySpan(d.days.map((day) => day.date), { from: d.from, to: d.to }, d.sprintFrom)
+    : '';
 
   return (
     <section>
       <SectionTitle
         title="Daily check-ins"
-        echo="Jira tickets moved per developer, per day"
+        echo="Jira sub-tasks worked per developer, per day"
       />
 
-      <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <span className="mb-1 block text-xs font-medium text-fg-subtle">
-            Date range
-          </span>
-          {/* Read-only: the range is chosen with the pager, one sprint week
-              at a time, so it never leaves the sprint's elapsed days. */}
-          <div className="flex min-w-[13rem] items-center justify-between gap-2.5 rounded-md border border-border-strong bg-surface px-3.5 py-2 text-sm tabular-nums text-fg">
-            {shownRange ?? '—'}
-            <CalendarDays aria-hidden className="h-3.5 w-3.5 text-fg-faint" />
-          </div>
-        </div>
-        {/* Always shown, as in the mockup — a one-week sprint reads
-            "Week 1 of 1" with both buttons disabled. */}
-        {active && (
+      {frame && (
+        <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+          <RangePicker
+            key={`${sprint}|${frame.sprint.from}|${frame.sprint.to}`}
+            sprint={frame.sprint}
+            range={range}
+            onChange={selectRange}
+          />
+          {/* Always shown — a one-week range reads "Week 1 of 1" with both
+              buttons disabled. */}
           <div className="flex items-center gap-3">
             <Button
               variant="secondary"
               size="sm"
               aria-label="Previous week"
-              disabled={activePage <= 0}
-              onClick={() => setPage(Math.max(0, activePage - 1))}
+              disabled={page <= 1}
+              onClick={() => setPage(page - 1)}
             >
               ‹ Prev
             </Button>
             <span className="whitespace-nowrap text-sm text-fg-subtle">
-                {active.label}
-              <span className="text-xs text-fg-faint">
-                {' '}
-                · sprint days {active.firstDay}–{active.lastDay}
-              </span>
+              Week {page} of {frame.pageCount}
+              {daySpan && (
+                <span className="text-xs text-fg-faint"> · sprint days {daySpan}</span>
+              )}
             </span>
             <Button
               variant="secondary"
               size="sm"
               aria-label="Next week"
-              disabled={activePage >= pages.length - 1}
-              onClick={() => setPage(Math.min(pages.length - 1, activePage + 1))}
+              disabled={page >= frame.pageCount}
+              onClick={() => setPage(page + 1)}
             >
               Next ›
             </Button>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {query.isLoading && <LoadingCard />}
       {query.isError && <ErrorCard error={query.error} />}
@@ -179,27 +150,90 @@ export function CheckInGrid({
         <Panel>
           {d.rows.length === 0 ? (
             <p className="py-4 text-center text-sm text-fg-faint">
-              No ticket movement recorded in this range.
+              {d.days.some((day) => day.counted)
+                ? 'No sub-task status changes recorded this week.'
+                : 'These days have not happened yet.'}
             </p>
           ) : (
-            <CheckInRows
-              days={d.days}
-              rows={d.rows}
-              resetKey={`${sprint}|${projects.join(',')}`}
-            />
+            <CheckInRows days={d.days} rows={d.rows} paged={paged} />
           )}
 
-          <p
-            className="mt-3 text-xs text-fg-faint"
-            title="Counts every Jira status change, attributed to whoever made it — which is not always the assignee."
-          >
-            {bounds &&
-              `Range limited to this sprint's active days (${formatDateRange(bounds.from, bounds.to)}). `}
-            Totals reflect only the selected range, not the full sprint.
+          <p className="mt-3 text-xs text-fg-faint" title={RULE}>
+            Sub-tasks only, each counted once per developer per day. Range limited to the sprint (
+            {formatDateRange(d.sprintFrom, d.sprintTo)}). Totals cover only the days shown. Select a number to see its
+            sub-tasks and status changes.
           </p>
         </Panel>
       )}
     </section>
+  );
+}
+
+/**
+ * From/To, limited to the sprint's dates. Only a valid pair is applied: while
+ * one end is half-typed the grid keeps the last range it fetched.
+ */
+function RangePicker({
+  sprint,
+  range,
+  onChange,
+}: {
+  sprint: DateRange;
+  range: DateRange | null;
+  onChange: (range: DateRange | null) => void;
+}) {
+  const [draft, setDraft] = useState<DateRange>(range ?? sprint);
+
+  const edit = (patch: Partial<DateRange>) => {
+    const next = { ...draft, ...patch };
+    setDraft(next);
+    if (isWithinSprint(next, sprint)) {
+      const whole = next.from === sprint.from && next.to === sprint.to;
+      onChange(whole ? null : next);
+    }
+  };
+
+  return (
+    <div className="flex flex-wrap items-end gap-3">
+      <Field label="From (IST)">
+        <Input
+          type="date"
+          className="w-40"
+          value={draft.from}
+          min={sprint.from}
+          max={sprint.to}
+          onChange={(e) => edit({ from: e.target.value })}
+        />
+      </Field>
+      <Field label="To (IST)">
+        <Input
+          type="date"
+          className="w-40"
+          value={draft.to}
+          min={sprint.from}
+          max={sprint.to}
+          onChange={(e) => edit({ to: e.target.value })}
+        />
+      </Field>
+      {(range || !isWithinSprint(draft, sprint)) && (
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            setDraft(sprint);
+            onChange(null);
+          }}
+        >
+          Whole sprint
+        </Button>
+      )}
+      {!isWithinSprint(draft, sprint) && (
+        <p role="alert" className="pb-2 text-xs text-warning-fg">
+          Pick a start on or before the end, both within{' '}
+          {formatDateRange(sprint.from, sprint.to)}. Still showing the last valid range.
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -211,19 +245,19 @@ export function CheckInGrid({
 function CheckInRows({
   days,
   rows,
-  resetKey,
+  paged,
 }: {
-  days: string[];
+  days: CheckInDay[];
   rows: CheckInRow[];
-  resetKey: string;
+  paged: PagedList<CheckInRow>;
 }) {
-  const paged = usePagedList(rows, resetKey, (r) => r.displayName);
   return (
     <>
       <ListSearch paged={paged} noun="developers" className="mb-3 sm:ml-auto" />
       {/* Wide content scrolls inside its own container — the page body
-          never scrolls sideways for it. */}
-      <div className="overflow-x-auto">
+          never scrolls sideways for it. `relative` keeps the cells'
+          screen-reader text inside it too. */}
+      <div className="relative overflow-x-auto">
         <CheckInTable days={days} rows={paged.items} allRows={rows} />
       </div>
       <ListPager paged={paged} noun="developers" />
@@ -236,49 +270,137 @@ function CheckInTable({
   rows,
   allRows,
 }: {
-  days: string[];
+  days: CheckInDay[];
   rows: CheckInRow[];
   /** Every row in the week, so cell weight doesn't shift between pages. */
   allRows: CheckInRow[];
 }) {
-  const max = Math.max(0, ...allRows.flatMap((r) => r.counts));
+  /** The one number whose list is open: `developer|date`. */
+  const [open, setOpen] = useState<string | null>(null);
+  const max = Math.max(0, ...allRows.flatMap((r) => r.counts.map((c) => c ?? 0)));
   return (
     <table className="w-full min-w-[720px] text-sm">
       <thead>
         <TableHeadRow className={MOCKUP_HEAD}>
           <th className="py-2 pr-4">Developer</th>
-          {days.map((day) => (
-            <th key={day} className="px-1 py-2 text-center">
-              {formatDayHeader(day)}
-            </th>
-          ))}
+          {days.map((day) => {
+            const { weekday, date } = dayHeader(day.date);
+            return (
+              <th
+                key={day.date}
+                className={cn(
+                  'whitespace-nowrap px-1 py-2 text-center',
+                  !day.counted && 'text-fg-faint',
+                )}
+              >
+                {weekday} <span className="block text-xs font-normal">{date}</span>
+              </th>
+            );
+          })}
           <th className="py-2 pl-2 text-center">Total</th>
         </TableHeadRow>
       </thead>
       <tbody>
-        {rows.map((row) => (
-          <TableBodyRow key={row.developer}>
-            <td className="py-2 pr-4">
-              <DevName name={row.displayName} />
-            </td>
-            {row.counts.map((count, i) => (
-              <td key={days[i]} className="px-1 py-2 text-center">
-                <span
-                  className={cn(
+        {rows.map((row) => {
+          const openDay = days.findIndex((day) => open === `${row.developer}|${day.date}`);
+          const listId = `check-ins-${row.developer}`;
+          return (
+            <Fragment key={row.developer}>
+              <TableBodyRow>
+                <td className="py-2 pr-4">
+                  <DevName name={row.displayName} />
+                </td>
+                {row.counts.map((count, i) => {
+                  const box = cn(
                     'inline-block min-w-[1.75rem] rounded px-1 py-0.5 tabular-nums',
-                    BUCKET_CLASS[checkInBucket(count, max)],
-                  )}
-                >
-                  {count}
-                </span>
-              </td>
-            ))}
-            <td className="py-2 pl-2 text-center font-bold tabular-nums text-fg">
-              {row.total}
-            </td>
-          </TableBodyRow>
-        ))}
+                    BUCKET_CLASS[checkInBucket(count ?? 0, max)],
+                  );
+                  const { weekday, date } = dayHeader(days[i].date);
+                  return (
+                    <td key={days[i].date} className="px-1 py-2 text-center">
+                      {/* Blank, not 0: the day is outside the range or still to come. */}
+                      {count === null ? (
+                        <span className="sr-only">Not counted</span>
+                      ) : count === 0 ? (
+                        <span className={box}>{count}</span>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-expanded={openDay === i}
+                          aria-controls={openDay === i ? listId : undefined}
+                          aria-label={`${count} sub-task${count === 1 ? '' : 's'}, ${row.displayName}, ${weekday} ${date}`}
+                          onClick={() =>
+                            setOpen(openDay === i ? null : `${row.developer}|${days[i].date}`)
+                          }
+                          className={cn(
+                            box,
+                            'cursor-pointer outline-none hover:ring-2 hover:ring-brand/30 focus-visible:ring-2 focus-visible:ring-brand',
+                            openDay === i && 'ring-2 ring-brand',
+                          )}
+                        >
+                          {count}
+                        </button>
+                      )}
+                    </td>
+                  );
+                })}
+                <td className="py-2 pl-2 text-center font-bold tabular-nums text-fg">
+                  {row.total}
+                </td>
+              </TableBodyRow>
+              {openDay >= 0 && (
+                <tr id={listId}>
+                  <td colSpan={days.length + 2} className="pb-3">
+                    <TicketChanges
+                      name={row.displayName}
+                      day={days[openDay].date}
+                      tickets={row.tickets[openDay] ?? []}
+                    />
+                  </td>
+                </tr>
+              )}
+            </Fragment>
+          );
+        })}
       </tbody>
     </table>
+  );
+}
+
+/**
+ * The sub-tasks behind one number and how their status moved. Scrolls past
+ * about ten: a bulk update can put well over a hundred on one day.
+ */
+function TicketChanges({
+  name,
+  day,
+  tickets,
+}: {
+  name: string;
+  day: string;
+  tickets: CheckInTicket[];
+}) {
+  const { weekday, date } = dayHeader(day);
+  return (
+    <div className="rounded-md border border-border bg-subtle px-3 py-2">
+      <p className="mb-1 text-xs font-medium text-fg-muted">
+        {name} · {weekday} {date}
+      </p>
+      <ul className="max-h-72 divide-y divide-border-subtle overflow-y-auto text-[13px]">
+        {tickets.map((ticket) => (
+          <li key={ticket.key} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-1.5">
+            <span className="whitespace-nowrap font-semibold text-chart-3">{ticket.key}</span>
+            <span className="min-w-0 flex-1 text-fg-subtle">{ticket.title}</span>
+            <span className="text-right font-medium text-fg-secondary">
+              {statusPaths(ticket.changes).map((path, i) => (
+                <span key={i} className="block">
+                  {path.join(' → ')}
+                </span>
+              ))}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

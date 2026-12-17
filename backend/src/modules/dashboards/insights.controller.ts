@@ -498,38 +498,6 @@ export class InsightsController {
   }
 
   /**
-   * Ticket movement per developer per day. Its own route because the grid
-   * pages by date range — folding it into `sprint-health` would re-run every
-   * sprint aggregate on each page flip.
-   */
-  @Get('sprint-health/check-ins')
-  async sprintCheckIns(
-    @Query('sprint') sprint?: string,
-    @Query('projects') projects?: string,
-    @Query('from') from?: string,
-    @Query('to') to?: string,
-  ) {
-    // `from`/`to` are IST calendar-date keys ("2026-08-31"), the same
-    // convention `resolveActivityRange` uses for a custom range — NOT ISO
-    // instants. `new Date('2026-08-31')` parses as UTC midnight (05:30 IST),
-    // which shifted every page's bounds and made a full IST day unreachable
-    // from any page. `istDayStart`/`istDayEnd` convert the key into the
-    // actual IST-day instants the service windows against.
-    const fromKey = parseDateKeyParam(from, 'from');
-    const toKey = parseDateKeyParam(to, 'to');
-    const view = await this.detail.checkIns(
-      requireParam(sprint, 'sprint'),
-      parseList(projects),
-      fromKey ? istDayStart(fromKey) : undefined,
-      toKey ? istDayEnd(toKey) : undefined,
-    );
-    if (!view) {
-      throw new NotFoundException('Sprint not found.');
-    }
-    return { ...view, computedAt: new Date().toISOString() };
-  }
-
-  /**
    * Sprint Health → Efforts (ADR-0014): Jira hours logged per day by everyone
    * on Sprint Health's own people list, A–Z (amended 2026-12-02).
    *

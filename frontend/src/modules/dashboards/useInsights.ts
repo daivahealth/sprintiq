@@ -668,31 +668,48 @@ export interface QualityCheckView {
   bugsPerStoryReleased: number | null;
 }
 
+export interface CheckInDay {
+  /** IST date key. */
+  date: string;
+  /** False outside the sprint or chosen range, or not reached yet. */
+  counted: boolean;
+}
+
+/** A sub-task behind one number, and what that person changed that day. */
+export interface CheckInTicket {
+  key: string;
+  title: string;
+  /** In time order; `from` is null when Jira recorded no earlier status. */
+  changes: { from: string | null; to: string }[];
+}
+
 export interface CheckInRow {
-  /** Canonical developer id (the Jira author login). */
+  /** Canonical developer id, or the raw Jira login when none is bridged. */
   developer: string;
   displayName: string;
-  /** One entry per day in `CheckInsView.days`, same order. */
-  counts: number[];
+  /** Distinct sub-tasks moved, one per `CheckInsView.days`; null = not counted. */
+  counts: (number | null)[];
+  /** The sub-tasks each count is made of, same order as `counts`. */
+  tickets: (CheckInTicket[] | null)[];
+  /** Sum of the visible days. */
   total: number;
 }
 
+/** One Sunday-to-Saturday week of Daily check-ins (backend `sprint-check-ins.ts`). */
 export interface CheckInsView {
-  /** IST date keys, ascending, always populated. */
-  days: string[];
-  /** Sorted by `total` descending; `[]` when nobody moved a ticket. */
+  /** Always seven, Sunday to Saturday. */
+  days: CheckInDay[];
+  /** Sorted by `total` descending; `[]` when nobody moved a sub-task. */
   rows: CheckInRow[];
-  /**
-   * IST date keys — same form as `days`, NOT an ISO instant. The sprint's
-   * ELAPSED window (`min(sprint.endAt, now)`), not its full planned bounds.
-   * Identical to the sprint's own start/end once it closes; only a running
-   * sprint differs. Feed these two fields straight into `checkInPages` (see
-   * `./sprint-health/pager`) — building pages from the full bounds instead
-   * can offer a page for days the sprint hasn't reached yet. Because this is
-   * already an IST date key, the pager does no timezone math of its own.
-   */
-  sprintFrom: string | null;
-  sprintTo: string | null;
+  /** The range the pages cover, already clamped into the sprint. */
+  from: string;
+  to: string;
+  /** 1-based, clamped into `pageCount`. */
+  page: number;
+  pageCount: number;
+  /** The sprint's own planned dates — what the date picker is limited to. */
+  sprintFrom: string;
+  sprintTo: string;
 }
 
 export interface RcStory {
@@ -759,26 +776,29 @@ export function useSprintHealth(sprint: string | null, projects: string[] = []) 
 }
 
 /**
- * Ticket movement per developer per day. Paged by date range client-side via
- * `checkInPages` — its own route so flipping a page doesn't re-run every
- * sprint aggregate.
+ * Sub-tasks moved per developer per day, one week a page. The server works
+ * out the weeks; `range` narrows them within the sprint, null is all of it.
  */
 export function useSprintCheckIns(
   sprint: string | null,
   projects: string[],
-  from: string | null,
-  to: string | null,
+  range: { from: string; to: string } | null,
+  page: number,
 ) {
   return useQuery({
-    queryKey: ['sprint-check-ins', sprint, projects.join(','), from, to],
+    queryKey: ['sprint-check-ins', sprint, projects.join(','), range?.from, range?.to, page],
     enabled: Boolean(sprint),
-    queryFn: () =>
-      api.get<CheckInsView & { computedAt: string }>(
-        `/api/dashboards/sprint-health/check-ins?sprint=${sprint}` +
-          projectsParam(projects) +
-          (from ? `&from=${from}` : '') +
-          (to ? `&to=${to}` : ''),
-      ),
+    queryFn: () => {
+      const params = new URLSearchParams({ sprintId: sprint ?? '', page: String(page) });
+      if (projects.length > 0) params.set('projectId', projects.join(','));
+      if (range) {
+        params.set('from', range.from);
+        params.set('to', range.to);
+      }
+      return api.get<CheckInsView & { computedAt: string }>(
+        `/api/team-activity/check-ins?${params.toString()}`,
+      );
+    },
   });
 }
 
@@ -811,7 +831,7 @@ export interface EffortsView {
   days: string[];
   /** A–Z by display name — never ordered by a figure. */
   rows: EffortRow[];
-  /** Same unit and meaning as `CheckInsView.sprintFrom`/`sprintTo`. */
+  /** The sprint's ELAPSED window as IST date keys — feeds `checkInPages`. */
   sprintFrom: string | null;
   sprintTo: string | null;
   /** The sprint's Jira name (2026-12-08; named in the CSV export). */
@@ -854,7 +874,7 @@ export function useEffortsSprints() {
 
 /**
  * Sprint Health → Efforts (admin only), across the whole sprint. Paged a week
- * at a time with `checkInPages`, exactly like `useSprintCheckIns`.
+ * at a time with `checkInPages`.
  */
 export function useSprintEfforts(
   sprint: string | null,

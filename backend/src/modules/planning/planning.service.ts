@@ -724,6 +724,26 @@ export class PlanningService implements OnModuleInit {
   }
 
   /**
+   * The sub-tasks of the given items, whatever sprint each is stored under.
+   *
+   * Jira moves a sub-task between sprints with its parent, without changing
+   * its `updated`, so the poller can leave it on the previous sprint's id.
+   * The parent link is the one to trust for sprint membership.
+   */
+  listSubtasksOf(
+    tenantId: string,
+    parentKeys: string[],
+  ): Promise<Pick<Story, 'externalKey' | 'type' | 'title'>[]> {
+    if (parentKeys.length === 0) {
+      return Promise.resolve([]);
+    }
+    return this.prisma.story.findMany({
+      where: { tenantId, type: 'subtask', parentKey: { in: parentKeys } },
+      select: { externalKey: true, type: true, title: true },
+    });
+  }
+
+  /**
    * Sprint ids holding at least one item from the given projects.
    *
    * Reads `Story.projectKey` rather than parsing the issue key: it is the
