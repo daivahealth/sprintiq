@@ -98,7 +98,7 @@ function requireDateKey(value: string | undefined, name: string): string {
  * Validates an optional IST date-key query param (`YYYY-MM-DD`), or returns
  * `undefined` when the caller didn't send one. Shared with any endpoint that
  * takes a bare from/to pair outside the window-preset scheme above (e.g.
- * `sprint-health/check-ins`) — the same format rule, without requiring a
+ * `team-activity/check-ins`) — the same format rule, without requiring a
  * `window=custom` to make the param mandatory.
  */
 export function parseDateKeyParam(

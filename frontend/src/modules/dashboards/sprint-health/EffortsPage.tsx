@@ -138,7 +138,7 @@ function ExportCsvButton({ sprint }: { sprint: string }) {
 }
 
 /**
- * The week-paged grid. Same bootstrap as `CheckInGrid`: the first fetch goes
+ * The week-paged grid. The first fetch goes
  * out with no range (the backend defaults to the sprint's first seven elapsed
  * days and reports the elapsed window), and the pages are built from that
  * response — never from the sprint's planned bounds, and with no timezone

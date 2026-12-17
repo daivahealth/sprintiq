@@ -467,3 +467,31 @@ describe('PlanningService — sprints belong to every project with items in them
     expect(where.projectKey).toBeUndefined();
   });
 });
+
+describe('PlanningService.listSubtasksOf', () => {
+  function setup() {
+    const findMany = jest.fn().mockResolvedValue([]);
+    const service = new PlanningService(
+      { story: { findMany } } as unknown as PrismaService,
+      new EventBus(),
+    );
+    return { service, findMany };
+  }
+
+  // Membership comes from the parent, so the stored sprint must not narrow it.
+  it('reads sub-tasks by parent, within the tenant, ignoring their stored sprint', async () => {
+    const { service, findMany } = setup();
+    await service.listSubtasksOf('tenant-b', ['PAY-1', 'PAY-2']);
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      tenantId: 'tenant-b',
+      type: 'subtask',
+      parentKey: { in: ['PAY-1', 'PAY-2'] },
+    });
+  });
+
+  it('skips the read when there are no parents', async () => {
+    const { service, findMany } = setup();
+    expect(await service.listSubtasksOf('tenant-b', [])).toEqual([]);
+    expect(findMany).not.toHaveBeenCalled();
+  });
+});

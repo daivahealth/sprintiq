@@ -9,6 +9,8 @@ import { DeveloperIdentityService } from '../correlation/developer-identity.serv
 import {
   isAnonymizedAccount,
   isBotDeveloper,
+  isJiraAutomation,
+  jiraSourceKeyOf,
 } from '../correlation/developer-identity.util';
 import { PrismaService } from '../database/prisma.service';
 import { CodeService } from '../modules/code/code.service';
@@ -20,6 +22,13 @@ import { attributeCommit } from './developer-activity.service';
 import { distinctCommitsBySha } from './commit-dedupe';
 import { candidateTicketKeys, ticketKeysByCommit } from './developer-tickets';
 import { isMergeCommit, partitionMerges } from './merge-commits';
+import {
+  AttributedMove,
+  CheckInsView,
+  buildCheckInRows,
+  checkInWeek,
+  sprintDateBounds,
+} from './sprint-check-ins';
 import { EffortsView, buildEfforts } from './sprint-efforts';
 import { SprintHealthPeopleService } from './sprint-health-people.service';
 
@@ -380,41 +389,8 @@ const GRADE_RULE =
 /** Fewer than this many scored contributors is not a distribution to cut. */
 const MIN_CONTRIBUTORS_TO_RANK = 3;
 
-export interface CheckInRow {
-  /**
-   * Canonical developer id where the Jira author bridges to one (the same
-   * identity `productivity` reports under) — falls back to the raw Jira
-   * author login when no bridge is recorded.
-   */
-  developer: string;
-  displayName: string;
-  /** One entry per day in `CheckInsView.days`, same order. */
-  counts: number[];
-  total: number;
-}
-
-export interface CheckInsView {
-  /** IST date keys, ascending. */
-  days: string[];
-  /** Sorted by `total` descending — an activity picture, not a register. */
-  rows: CheckInRow[];
-  /**
-   * IST date keys (same form as `days`) — the ELAPSED window
-   * (`sprintWindow().win.from`/`win.to`), not the sprint's full planned bounds:
-   * the days this sprint has actually had, not the days it was allotted.
-   * Identical to the sprint's own start/end once it closes; only a running
-   * sprint differs. The pager (Task 12) builds its pages from exactly these
-   * two fields, so a page can never be offered for days that have not
-   * happened yet. Deliberately not an ISO instant: `days`, `sprintFrom` and
-   * `sprintTo` all speak the same IST-date-key unit so a page boundary can
-   * never land a calendar day off the grid's own column headers.
-   */
-  sprintFrom: string | null;
-  sprintTo: string | null;
-}
-
-/** Days shown per page when the caller does not specify a range. */
-const CHECK_IN_PAGE_DAYS = 7;
+/** Days Efforts shows when the caller does not specify a range. */
+const EFFORTS_PAGE_DAYS = 7;
 
 /**
  * BC-8 read model for the Sprint Health detail (DASHBOARDS.md §Sprint Health).
@@ -572,12 +548,9 @@ export class SprintHealthDetailService {
     // these calendar dates, corrupting the exact composite the grade is cut
     // from.
     //
-    // NOT the same population the check-in grid counts over, despite both
-    // reading `issue_status_history` over these same item keys: this counts
-    // DISTINCT ticket KEYS per sprint (`ticketsWorked`), the grid counts
-    // transition EVENTS per day. A person who moves one ticket through six
-    // statuses shows `1` here and `6` there — both are correct, they answer
-    // different questions, and the two panels are not expected to agree.
+    // NOT the figure the check-in grid shows: this counts distinct items of
+    // every type, once per sprint (`ticketsWorked`); the grid counts distinct
+    // SUB-TASKS, once per day. The two are not expected to agree.
     const sprintKeys = items.map((item) => item.externalKey);
     const transitions =
       sprintKeys.length > 0
@@ -850,69 +823,71 @@ export class SprintHealthDetailService {
   }
 
   /**
-   * Ticket movement per developer per IST day.
+   * Distinct sub-tasks each developer moved per IST day, one Sunday-to-Saturday
+   * week per page (`sprint-check-ins.ts` holds the calendar and the counting).
    *
-   * NOT the same population `productivity` cuts its grade from, despite both
-   * reading `issue_status_history` over the sprint's own item keys: this
-   * counts transition EVENTS per day, `productivity`'s `ticketsWorked` counts
-   * distinct ticket KEYS per sprint. A person who moves one ticket through
-   * six statuses shows `6` here and `1` there — both are correct, and the two
-   * panels are not expected to agree. What DOES have to agree is who the
-   * person IS: identities are resolved through the same Jira-login/name →
-   * canonical-developer bridge `productivity` uses (falling back to the raw
-   * Jira login when no bridge exists), so the same person can't show up under
-   * two different names across the two panels.
+   * **Sub-tasks only** (2026-12-16) — other item types are not counted for now.
+   * A sub-task is the sprint's when its own sprint id says so OR its parent is
+   * in the sprint: Jira carries sub-tasks forward with their parent without
+   * touching `updated`, so a stored sub-task can still name its previous
+   * sprint, while its parent is right.
+   *
+   * Counts a TICKET once per person per day however often it moved. Not the
+   * same figure as `productivity`'s `ticketsWorked`, which counts every item
+   * type once per sprint; the two are not expected to agree. Who a person is
+   * does agree: same Jira bridge, same exclusions.
    */
   async checkIns(
     sprintExternalId: string,
     projects: string[] = [],
-    from?: Date,
-    to?: Date,
+    request: { from?: string; to?: string; page?: number } = {},
   ): Promise<CheckInsView | null> {
     const tenantId = this.tenantContext.requireTenantId();
-    const found = await this.sprintWindow(tenantId, sprintExternalId);
-    if (!found) {
+    const sprint = await this.planning.findSprintByExternalId(
+      tenantId,
+      sprintExternalId,
+    );
+    if (!sprint?.startAt) {
       return null;
     }
-    const { win } = found;
-
-    // The range the caller asked for, clamped into the sprint's own elapsed
-    // window on BOTH ends before `end` is derived from `start` — a grid
-    // showing days the sprint did not run reports zeros that mean "not a
-    // sprint day", indistinguishable from "nobody moved anything", and a
-    // request that lands entirely outside the window (a stale link, a
-    // hand-edited URL, or the pager's own math) must degrade to the nearest
-    // valid days rather than invert into an empty grid. `start` is clamped
-    // first; `end` is then floored at `start` so it can never fall below it.
-    const start = minDate(maxDate(from ?? win.from, win.from), win.to);
-    const end = maxDate(
-      minDate(to ?? addDays(start, CHECK_IN_PAGE_DAYS - 1), win.to),
-      start,
-    );
-    const days = dayKeysBetween(start, end);
-    const dayIndex = new Map(days.map((key, i) => [key, i]));
+    const today = istDateKey(new Date());
+    const bounds = sprintDateBounds(sprint.startAt, sprint.endAt, today);
+    const week = checkInWeek(bounds, request, request.page ?? 1, today);
+    const counted = week.days.filter((d) => d.counted);
 
     const [items, index, jiraIndex] = await Promise.all([
       this.planning.listItemsForSprint(tenantId, sprintExternalId, projects),
       this.identities.attributionIndex(tenantId),
       this.identities.jiraAssigneeIndex(tenantId),
     ]);
+    const children = await this.planning.listSubtasksOf(
+      tenantId,
+      items.map((item) => item.externalKey),
+    );
+    const titleByKey = new Map(
+      [...items, ...children]
+        .filter((item) => item.type === 'subtask')
+        .map((item) => [item.externalKey, item.title]),
+    );
+    const subtaskKeys = [...titleByKey.keys()];
 
-    // Same discipline as `productivity`/`qualityCheck`: scoped to THIS
-    // SPRINT'S OWN item keys, and skipped entirely when there are none. Not
-    // because Prisma reads an empty `in` as "no filter" — it doesn't; `{ in:
-    // [] }` matches nothing, so the query would already return `[]` — this
-    // guard only saves the round trip.
-    const sprintKeys = items.map((item) => item.externalKey);
     const transitions =
-      sprintKeys.length > 0
+      subtaskKeys.length > 0 && counted.length > 0
         ? await this.prisma.issueStatusHistory.findMany({
             where: {
               tenantId,
-              externalKey: { in: sprintKeys },
-              transitionedAt: { gte: start, lte: end },
+              externalKey: { in: subtaskKeys },
+              // Whole IST days: a change made at 09:00 on the sprint's first
+              // day counts even when the sprint was started at 10:00.
+              transitionedAt: {
+                gte: istDayStart(counted[0].date),
+                lte: istDayEnd(counted[counted.length - 1].date),
+              },
             },
             select: {
+              externalKey: true,
+              fromStatus: true,
+              toStatus: true,
               authorLogin: true,
               authorName: true,
               transitionedAt: true,
@@ -933,62 +908,66 @@ export class SprintHealthDetailService {
       }
     }
 
-    interface Acc {
-      displayName: string;
-      counts: number[];
+    // Reads what the bridge above does not carry: exclusions an admin set on
+    // the Jira account itself, and people who were never an assignee.
+    const authors = new Map<string, { login: string; name: string | null }>();
+    for (const t of transitions) {
+      if (t.authorLogin && !authors.has(t.authorLogin)) {
+        authors.set(t.authorLogin, {
+          login: t.authorLogin,
+          name: t.authorName,
+        });
+      }
     }
-    const byDeveloper = new Map<string, Acc>();
+    const resolved = await this.identities.resolveJiraPeople(tenantId, [
+      ...authors.values(),
+    ]);
+
+    const moves: AttributedMove[] = [];
     for (const t of transitions) {
       if (!t.authorLogin) {
         continue;
       }
-      const dayKey = istDateKey(t.transitionedAt);
-      const idx = dayIndex.get(dayKey);
-      if (idx === undefined) {
+      const account = resolved.get(
+        jiraSourceKeyOf({ login: t.authorLogin }) ?? '',
+      );
+      if (account?.excluded || isJiraAutomation(t.authorName)) {
         continue;
       }
-      // Resolved to the canonical developer id where the Jira login/name
-      // bridges to one — same lookup `productivity` uses — and falls back to
-      // the raw Jira login otherwise, so a transition from someone with no
-      // recorded bridge still shows on the grid rather than disappearing.
-      const person =
+      const bridged =
         developerByJiraLogin.get(t.authorLogin) ??
         (t.authorName ? developerByJiraName.get(t.authorName) : undefined) ??
-        t.authorLogin;
-      let acc = byDeveloper.get(person);
-      if (!acc) {
-        acc = {
-          displayName: index.displayNames.get(person) ?? t.authorName ?? person,
-          counts: days.map(() => 0),
-        };
-        byDeveloper.set(person, acc);
+        account?.developer;
+      // Same exclusions as `productivity`: this names people beside a count.
+      // Only on a bridged id: a classic Jira account id is 24 hex characters,
+      // which `isAnonymizedAccount` would take for a deprovisioned login.
+      if (
+        bridged &&
+        (isBotDeveloper(bridged) ||
+          isAnonymizedAccount(bridged) ||
+          index.excluded.has(bridged))
+      ) {
+        continue;
       }
-      acc.counts[idx] += 1;
+      // Falls back to the raw Jira login, so someone with no recorded bridge
+      // still shows on the grid rather than disappearing.
+      const person = bridged ?? t.authorLogin;
+      moves.push({
+        person,
+        displayName: index.displayNames.get(person) ?? t.authorName ?? person,
+        externalKey: t.externalKey,
+        title: titleByKey.get(t.externalKey) ?? '',
+        fromStatus: t.fromStatus,
+        toStatus: t.toStatus,
+        transitionedAt: t.transitionedAt,
+      });
     }
 
-    const rows: CheckInRow[] = [...byDeveloper.entries()]
-      .map(([developer, acc]) => ({
-        developer,
-        displayName: acc.displayName,
-        counts: acc.counts,
-        total: acc.counts.reduce((a, b) => a + b, 0),
-      }))
-      // Volume order, not alphabetical — the grid reads as an activity
-      // picture. `displayName` only breaks an exact tie so ordering stays
-      // deterministic.
-      .sort(
-        (a, b) =>
-          b.total - a.total || a.displayName.localeCompare(b.displayName),
-      );
-
     return {
-      days,
-      rows,
-      // The elapsed window, not the sprint's full planned bounds — see
-      // `CheckInsView.sprintFrom` for why. IST date keys, same unit as
-      // `days`, not ISO instants.
-      sprintFrom: istDateKey(win.from),
-      sprintTo: istDateKey(win.to),
+      ...week,
+      rows: buildCheckInRows(week.days, moves),
+      sprintFrom: bounds.from,
+      sprintTo: bounds.to,
     };
   }
 
@@ -1027,7 +1006,7 @@ export class SprintHealthDetailService {
     const { sprint, win } = found;
     const start = minDate(maxDate(from ?? win.from, win.from), win.to);
     const end = maxDate(
-      minDate(to ?? addDays(start, CHECK_IN_PAGE_DAYS - 1), win.to),
+      minDate(to ?? addDays(start, EFFORTS_PAGE_DAYS - 1), win.to),
       start,
     );
     const days = dayKeysBetween(start, end);
