@@ -122,3 +122,21 @@ The Jira directory matched against is every account SprintIQ has seen — persis
 **Consequence.** Two sprints whose windows overlap show the same person-days on both pages. Each page is a per-person daily record and nothing sums across sprints. The page no longer answers "how much was logged on this sprint's work" — only "how much did each person log on these days".
 
 **Still needs this decision taken again:** any of the changes the earlier amendments reserve (another role, a per-person total, ordering by a figure, scheduling or sending the file).
+
+## Amendment 2026-12-17 — the list also scopes the board's Daily check-ins
+
+**Decided 2026-12-17 by the product owner**, who asked that the Sprint Health board's Daily check-ins be about the developers on Sprint Health → People.
+
+**What changes.** `GET /api/team-activity/check-ins` resolves the people list with the same `SprintHealthPeopleService.resolve` the Efforts page uses, and the grid's rows become the list's entries (`scopeToPeopleList`, `backend/src/metrics/sprint-check-ins.ts`). A sub-task status change counts for the entry whose Jira accounts include its author (`jiraSourceKeyOf`), or — when the author's account was never seen as an assignee or worklog author — the entry whose developer the author bridges to. The figure is unchanged: distinct sub-tasks moved per person per IST day. While the list is empty the grid keeps its old population (everyone who moved a sub-task), and the response says which it is (`population`).
+
+**Why this is not a new exception.** The grid was already an attributed per-developer view on the Sprint Health board (the 2026-09-07 decision), shown to every board viewer. Nothing new is measured; only who is shown changes — and a name on the grid is now the name on the list, which board viewers therefore see. That is the one sense in which this shows the list to another role, and it is the part this amendment decides.
+
+**Conditions.**
+
+- Suppressions are honoured before anyone is named, as on Efforts: bots, anonymized accounts, admin identity exclusions and live Watchlist exclusions are counted, never named. The grid's own exclusions (Jira accounts an admin excluded, Jira's automation) still apply first.
+- A listed person with a settled account and no moves reads 0 on the days that happened; an entry whose Jira account cannot be settled is a **gap row** (counts and total `null`, the reason stated), never zeros.
+- The grid discloses the list population, gaps, suppressed people and the sub-task status changes on the page's days made by people not shown (`transitionsUncounted`).
+- Order is unchanged from 2026-09-07 — busiest first, because the grid is an activity picture; gaps sort last, A–Z. Efforts stays A–Z and is unaffected.
+- The list itself (the People tab, its suggestions and pins) stays admin-only; the check-ins response carries no suggestions, pins or Jira account names.
+
+**Still needs this decision taken again:** using the list on any other board, notification or export, or exposing its match details to non-admins.

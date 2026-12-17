@@ -1,9 +1,12 @@
 import {
   buildCheckInRows,
   checkInWeek,
+  ListedMove,
   monthWeekPages,
+  scopeToPeopleList,
   sprintDateBounds,
 } from './sprint-check-ins';
+import { ResolvedPerson } from './sprint-health-people';
 
 const TODAY = '2027-01-31';
 
@@ -308,5 +311,148 @@ describe('buildCheckInRows', () => {
     ]);
     expect(row.tickets[1]).toEqual([]);
     expect(row.counts[0]).toBe(row.tickets[0]!.length);
+  });
+});
+
+describe('scopeToPeopleList', () => {
+  // Mon 7 – Wed 9 Dec, the 9th still to come.
+  const days = checkInWeek(
+    { from: '2026-12-07', to: '2026-12-09' },
+    {},
+    1,
+    '2026-12-08',
+  ).days;
+  const person = (over: Partial<ResolvedPerson>): ResolvedPerson => ({
+    id: 'p1',
+    name: 'Person',
+    jiraAccountId: null,
+    status: 'matched',
+    accountKeys: [],
+    jiraNames: [],
+    developer: null,
+    suppressed: null,
+    suggestions: [],
+    ...over,
+  });
+  const move = (
+    jiraLogin: string,
+    ticket: string,
+    at: string,
+    developer?: string,
+  ): ListedMove => ({
+    person: developer ?? jiraLogin,
+    displayName: jiraLogin,
+    externalKey: ticket,
+    title: `Title ${ticket}`,
+    fromStatus: 'To Do',
+    toStatus: 'Done',
+    transitionedAt: new Date(at),
+    jiraLogin,
+    developer,
+  });
+
+  it('credits a move to the entry owning its Jira account, under the name on the list', () => {
+    const out = scopeToPeopleList({
+      days,
+      people: [person({ id: 'a', name: 'Asha', accountKeys: ['login:acc-a'] })],
+      moves: [
+        move('acc-a', 'ACT-1', '2026-12-07T04:00:00Z'),
+        move('acc-a', 'ACT-2', '2026-12-07T05:00:00Z'),
+      ],
+    });
+    expect(out.rows).toMatchObject([
+      {
+        developer: 'person:a',
+        displayName: 'Asha',
+        status: 'matched',
+        counts: [2, 0, null],
+        total: 2,
+      },
+    ]);
+    expect(out.rows[0].tickets[0]!.map((t) => t.key)).toEqual([
+      'ACT-1',
+      'ACT-2',
+    ]);
+    expect(out.transitionsUncounted).toBe(0);
+  });
+
+  it('falls back to the developer bridge for an account never seen as assignee or worklog author', () => {
+    const out = scopeToPeopleList({
+      days,
+      people: [
+        person({
+          id: 'a',
+          name: 'Asha',
+          accountKeys: ['login:acc-a'],
+          developer: 'dev-asha',
+        }),
+      ],
+      moves: [move('acc-other', 'ACT-1', '2026-12-07T04:00:00Z', 'dev-asha')],
+    });
+    expect(out.rows[0]).toMatchObject({ developer: 'dev-asha', total: 1 });
+  });
+
+  it('shows a settled entry with no moves as 0 on the days that happened, and a gap as null — sorted last', () => {
+    const out = scopeToPeopleList({
+      days,
+      people: [
+        person({ id: 'z', name: 'Aaron', status: 'ambiguous' }),
+        person({ id: 'q', name: 'Quiet', accountKeys: ['login:q'] }),
+        person({ id: 'b', name: 'Busy', accountKeys: ['login:b'] }),
+      ],
+      moves: [move('b', 'ACT-1', '2026-12-08T04:00:00Z')],
+    });
+    expect(out.rows.map((r) => [r.displayName, r.counts, r.total])).toEqual([
+      ['Busy', [0, 1, null], 1],
+      ['Quiet', [0, 0, null], 0],
+      ['Aaron', [null, null, null], null],
+    ]);
+    expect(out.rows[2].tickets).toEqual([null, null, null]);
+    expect(out.roster).toEqual({ listed: 3, shown: 3, gaps: 1, suppressed: 0 });
+  });
+
+  it('counts a suppressed entry and never names it; its moves are uncounted', () => {
+    const out = scopeToPeopleList({
+      days,
+      people: [
+        person({
+          id: 'w',
+          name: 'Withheld',
+          accountKeys: ['login:w'],
+          suppressed: 'watchlist',
+        }),
+      ],
+      moves: [move('w', 'ACT-1', '2026-12-07T04:00:00Z')],
+    });
+    expect(out.rows).toEqual([]);
+    expect(out.roster).toEqual({ listed: 1, shown: 0, gaps: 0, suppressed: 1 });
+    expect(out.transitionsUncounted).toBe(1);
+  });
+
+  it('never credits a conflicting entry, even through the developer bridge, and keeps row keys unique', () => {
+    const out = scopeToPeopleList({
+      days,
+      people: [
+        person({
+          id: 'c1',
+          name: 'One',
+          status: 'conflict',
+          developer: 'dev-x',
+        }),
+        person({
+          id: 'c2',
+          name: 'Two',
+          status: 'conflict',
+          developer: 'dev-x',
+        }),
+      ],
+      moves: [move('x', 'ACT-1', '2026-12-07T04:00:00Z', 'dev-x')],
+    });
+    expect(out.rows.map((r) => r.developer)).toEqual([
+      'person:c1',
+      'person:c2',
+    ]);
+    expect(out.rows.every((r) => r.total === null)).toBe(true);
+    expect(out.transitionsUncounted).toBe(1);
   });
 });

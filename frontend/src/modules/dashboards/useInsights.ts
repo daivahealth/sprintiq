@@ -684,15 +684,22 @@ export interface CheckInTicket {
 }
 
 export interface CheckInRow {
-  /** Canonical developer id, or the raw Jira login when none is bridged. */
+  /**
+   * Stable row key: the canonical developer id, or the raw Jira login when
+   * none is bridged. On the people list: the entry's developer when settled,
+   * else `person:<entry id>`.
+   */
   developer: string;
+  /** On the people list, the name as it stands on the list. */
   displayName: string;
+  /** Only with `population: 'people_list'` — how the entry matched Jira. */
+  status?: PersonMatchStatus;
   /** Distinct sub-tasks moved, one per `CheckInsView.days`; null = not counted. */
   counts: (number | null)[];
   /** The sub-tasks each count is made of, same order as `counts`. */
   tickets: (CheckInTicket[] | null)[];
-  /** Sum of the visible days. */
-  total: number;
+  /** Sum of the visible days; null for a people-list gap row (all counts null). */
+  total: number | null;
 }
 
 /** One Sunday-to-Saturday week of Daily check-ins (backend `sprint-check-ins.ts`). */
@@ -702,8 +709,17 @@ export interface CheckInsView {
    * sprint and split where a month begins — never a day of another month.
    */
   days: CheckInDay[];
-  /** Sorted by `total` descending; `[]` when nobody moved a sub-task. */
+  /** Sorted by `total` descending, people-list gaps last A–Z. */
   rows: CheckInRow[];
+  /**
+   * `people_list`: the rows are Sprint Health → People (2026-12-17).
+   * `everyone`: everyone who moved a sub-task — only while that list is empty.
+   */
+  population: 'people_list' | 'everyone';
+  /** Present for `people_list`, `null` otherwise. */
+  roster: { listed: number; shown: number; gaps: number; suppressed: number } | null;
+  /** Status changes on the page's days by people not shown. */
+  transitionsUncounted: number;
   /** The range the pages cover, already clamped into the sprint. */
   from: string;
   to: string;
