@@ -744,6 +744,54 @@ export class PlanningService implements OnModuleInit {
   }
 
   /**
+   * Items that belong to a sprint but are stored under another sprint id (or
+   * none): sub-tasks of the given sprint items, which Jira moves with their
+   * parent without bumping `updated`, and issues whose last recorded sprint
+   * change for this sprint is an `added`. Whole rows, so a caller can read
+   * type, assignee and status. Items already stored under the sprint are left
+   * out, and so are carried-over issues with no link to it at all — those
+   * cannot be reconstructed from stored data.
+   */
+  async listCarriedOverInto(
+    tenantId: string,
+    sprintExternalId: string,
+    parentKeys: string[],
+  ): Promise<Story[]> {
+    const [children, changes] = await Promise.all([
+      parentKeys.length > 0
+        ? this.prisma.story.findMany({
+            where: { tenantId, type: 'subtask', parentKey: { in: parentKeys } },
+          })
+        : Promise.resolve([] as Story[]),
+      this.prisma.sprintScopeChange.findMany({
+        where: { tenantId, sprintExternalId },
+        select: { externalKey: true, action: true, changedAt: true },
+        orderBy: { changedAt: 'asc' },
+      }),
+    ]);
+    const lastAction = new Map<string, string>();
+    for (const change of changes) {
+      lastAction.set(change.externalKey, change.action);
+    }
+    const added = [...lastAction]
+      .filter(([, action]) => action === 'added')
+      .map(([key]) => key);
+    const scoped =
+      added.length > 0
+        ? await this.prisma.story.findMany({
+            where: { tenantId, externalKey: { in: added } },
+          })
+        : [];
+    const byKey = new Map<string, Story>();
+    for (const item of [...children, ...scoped]) {
+      if (item.sprintExternalId !== sprintExternalId) {
+        byKey.set(item.externalKey, item);
+      }
+    }
+    return [...byKey.values()];
+  }
+
+  /**
    * Sprint ids holding at least one item from the given projects.
    *
    * Reads `Story.projectKey` rather than parsing the issue key: it is the

@@ -140,3 +140,17 @@ The Jira directory matched against is every account SprintIQ has seen — persis
 - The list itself (the People tab, its suggestions and pins) stays admin-only; the check-ins response carries no suggestions, pins or Jira account names.
 
 **Still needs this decision taken again:** using the list on any other board, notification or export, or exposing its match details to non-admins.
+
+## Amendment 2026-12-21 — the list also scopes the Code Commit Activity people counts
+
+**Decided 2026-12-21 by the product owner**, who signed off the Code Commit Activity tile definitions in the sprint verification plan: "only those mentioned in the SprintIQ People page" count as people, and the list "can name people".
+
+**What changes.** The Sprint Health board's first commit-activity tile — developers who committed, of N assigned — counts only entries on Sprint Health → People while the list has entries (`scopeActivityToPeople`, `backend/src/metrics/sprint-commit-activity.ts`). A committer counts for the entry whose developer the commit is attributed to; an assignee for the entry owning its Jira account, else the entry whose developer the account bridges to — the same matching the Daily check-ins grid uses (`listMembership`, `backend/src/metrics/sprint-health-people.ts`). While the list is empty both counts keep their old population, and the response says which it is (`population`). METRICS.md `sprint_commit_activity` rule 2.
+
+**Conditions.**
+
+- The tile shows **counts only**: the response carries no list names, entry ids, Jira account names, suggestions or pins. Its disclosure line gives the number of listed people counted, gaps, suppressed entries, listed people with no GitHub identity, and committers and assignees not on the list — numbers, never names.
+- Suppressions are honoured exactly as on Daily check-ins: suppressed entries are counted, never counted as people; gap entries are never counted and never read as zeros.
+- The same list scopes the people side of the admin-only sprint verification ([ADR-0017](0017-sprint-metric-verification.md)), whose drill-down may name the listed people behind a discrepancy to admins — the "can name people" part of this decision.
+
+**Still needs this decision taken again:** using the list on any other board, notification or export, showing the names behind the tile's counts to non-admins, or exposing the list's match details to non-admins.

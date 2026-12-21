@@ -175,11 +175,76 @@ export type CommitLookup =
       reason: UnverifiedReason;
     };
 
+/** One PR GitHub returns for a sprint window (`verifySprint`). */
+export interface SprintVerifiedPull {
+  /** The name SprintIQ collects the repository under (renames mapped back). */
+  repoFullName: string;
+  number: string;
+  title: string;
+  branch: string;
+  state: 'open' | 'merged' | 'closed';
+  authorLogin?: string;
+  openedAt: string;
+  /** The earliest submitted review of any kind, if any. */
+  firstReviewAt?: string;
+}
+
+/** What GitHub itself says about a sprint window, across every collected repository. */
+export interface SprintGithubSnapshot {
+  /** Every commit committed in the window on a live branch or in a returned PR. */
+  commits: VerifiedCommit[];
+  /** Every PR opened in the window in a collected repository. */
+  pullRequests: SprintVerifiedPull[];
+  unverified: UnverifiedScope[];
+  coverage: {
+    collectedRepos: number;
+    reposScanned: string[];
+    branchesScanned: number;
+    branchesSkippedInactive: number;
+    pullRequestsOutsideCollectedRepos: number;
+    collectedThrough: Record<string, string | null>;
+    renamedRepos: { collected: string; current: string }[];
+    rateLimitRemaining?: number;
+    durationMs: number;
+  };
+}
+
+/** A PR as the sprint verification drill-down shows it, read live and never stored. */
+export interface PullRequestDetail {
+  repoFullName: string;
+  number: string;
+  title: string;
+  branch: string;
+  state: 'open' | 'merged' | 'closed';
+  authorLogin?: string;
+  openedAt?: string;
+  mergedAt?: string;
+  closedAt?: string;
+  url?: string;
+  reviews: {
+    reviewerLogin?: string;
+    isBot: boolean;
+    state: string;
+    submittedAt: string;
+  }[];
+}
+
+/** The sprint verification's whole-run wall clock (`SPRINT_VERIFY_TIME_BUDGET_MS`). */
+export function sprintVerifyTimeBudgetMs(): number {
+  const raw = Number(process.env.SPRINT_VERIFY_TIME_BUDGET_MS);
+  return Number.isInteger(raw) && raw > 0 ? raw : 15 * 60_000;
+}
+
+/** Below this, a search window that still exceeds GitHub's cap is reported, not split. */
+const MIN_SEARCH_SPAN_MS = 60 * 60 * 1000;
+
 /** Branch-history slots per query. ADR-0008: latency, not points, is the ceiling. */
 const HISTORY_BATCH = 10;
 const HISTORY_PAGE = 50;
 /** 500 commits by one person on one branch in one range is beyond any real month. */
 const HISTORY_MAX_PAGES = 10;
+/** Every author on one branch in one sprint: 2,000 commits is beyond any real sprint branch. */
+const SPRINT_HISTORY_MAX_PAGES = 40;
 const TIPS_MAX_PAGES = 30;
 const PR_COMMITS_BATCH = 5;
 const PR_COMMITS_MAX_PAGES = 5;
@@ -276,7 +341,8 @@ type AuthorFilter = { id: string } | { emails: string[] };
 
 interface HistorySlot {
   branch: string;
-  author: AuthorFilter;
+  /** Absent = every commit on the branch (the sprint verification reads all authors). */
+  author?: AuthorFilter;
   cursor?: string;
   pages: number;
 }
@@ -663,10 +729,13 @@ export class GithubActivityVerifyService {
   async lookupCommits(
     tenantId: string,
     refs: { repoFullName: string; sha: string }[],
+    opts: { deadline?: number } = {},
   ): Promise<CommitLookup[]> {
     const repos = await this.collectedRepos(tenantId);
+    // A caller with its own run (the sprint verification) passes its deadline,
+    // so the lookups share that run's clock rather than starting a fresh one.
     const state = new RunState(
-      Date.now() + verifyTimeBudgetMs(),
+      opts.deadline ?? Date.now() + verifyTimeBudgetMs(),
       rateReserve(),
     );
     const out: CommitLookup[] = [];
@@ -746,6 +815,273 @@ query Lookup($owner: String!, $name: String!, ${chunk.map((_, j) => `$o${j}: Git
       }
     }
     return out;
+  }
+
+  /**
+   * Read-only re-collection of one sprint window for the sprint verification
+   * (ADR-0017): every PR opened in it, with its first review, and every commit
+   * committed in it — all authors, every collected repository. Writes nothing.
+   *
+   * PRs come from an org-wide search per owner, the window halved while it
+   * matches more than GitHub's 1,000-result cap. Commits come from every live
+   * branch whose tip is not older than the window, plus the commit lists of the
+   * PRs found (a squash-merged or deleted branch is reachable only there). A
+   * scope that could not be fully read is in `unverified`, so a record absent
+   * from it is never called missing.
+   */
+  async verifySprint(input: {
+    tenantId: string;
+    from: Date;
+    to: Date;
+    deadline?: number;
+  }): Promise<SprintGithubSnapshot> {
+    const started = Date.now();
+    const state = new RunState(
+      input.deadline ?? started + sprintVerifyTimeBudgetMs(),
+      rateReserve(),
+    );
+    const unverified: UnverifiedScope[] = [];
+    const repos = await this.collectedRepos(input.tenantId);
+    const tokens = new Map<string, string>();
+    const tokenFor = async (repo: string): Promise<string> => {
+      const ref = repos.get(repo)?.secretRef ?? '';
+      if (!tokens.has(ref)) {
+        tokens.set(ref, await this.secrets.resolve(input.tenantId, ref));
+      }
+      return tokens.get(ref) ?? '';
+    };
+    const owners = new Map<string, string>();
+    for (const repo of repos.keys()) {
+      const owner = repo.split('/')[0];
+      if (owner && !owners.has(owner)) owners.set(owner, repo);
+    }
+    const { toCollected, renamed } = await this.currentNames(
+      repos,
+      tokenFor,
+      state,
+    );
+
+    // ---- PRs opened in the window, org-wide ------------------------------
+    const pullRequests = new Map<string, SprintVerifiedPull>();
+    let prsOutside = 0;
+    for (const [owner, repo] of owners) {
+      if (!OWNER_PATTERN.test(owner)) continue;
+      const token = await tokenFor(repo);
+      if (!token) {
+        unverified.push({
+          kind: 'pull_requests',
+          reason: 'no_token',
+          detail: `No token is stored for ${owner}'s repositories.`,
+        });
+        continue;
+      }
+      const nodes = await this.searchPullsOpenedIn(
+        token,
+        owner,
+        input.from,
+        input.to,
+        state,
+        unverified,
+      );
+      for (const node of nodes) {
+        const pr = toSprintPull(node);
+        if (!pr) continue;
+        pr.repoFullName = toCollected(pr.repoFullName);
+        if (!repos.has(pr.repoFullName)) {
+          prsOutside += 1;
+          continue;
+        }
+        pullRequests.set(`${pr.repoFullName}#${pr.number}`, pr); // live GitHub compare: current generation only (ADR-0015)
+      }
+    }
+
+    // ---- Commits: every live branch active in the window, all authors ----
+    const commits = new Map<string, VerifiedCommit>();
+    const keep = (repoFullName: string, node: CommitNode) => {
+      const commit = toCommit(repoFullName, node);
+      if (!commit) return undefined;
+      const at = new Date(commit.committedAt);
+      if (at < input.from || at > input.to) return undefined;
+      const key = `${repoFullName} ${commit.sha}`;
+      const existing = commits.get(key);
+      if (existing) return existing;
+      commits.set(key, commit);
+      return commit;
+    };
+    let branchesScanned = 0;
+    let branchesSkippedInactive = 0;
+    const scanned: string[] = [];
+    await forEachBounded(
+      [...repos.keys()].sort(),
+      REPO_CONCURRENCY,
+      async (repoFullName) => {
+        if (state.stopped()) {
+          unverified.push(haltedScope(state, 'commits', repoFullName));
+          return;
+        }
+        const token = await tokenFor(repoFullName);
+        if (!token) {
+          unverified.push({
+            kind: 'commits',
+            repoFullName,
+            reason: 'no_token',
+            detail: 'No token is stored for this repository’s connection.',
+          });
+          return;
+        }
+        scanned.push(repoFullName);
+        const tips = await this.activeBranches(
+          token,
+          repoFullName,
+          new Date(input.from.getTime() - INACTIVE_TIP_SLACK_MS),
+          state,
+          unverified,
+        );
+        if (tips) {
+          branchesScanned += tips.active.length;
+          branchesSkippedInactive += tips.skipped;
+          await this.readHistories(
+            token,
+            repoFullName,
+            tips.active.map((branch) => ({ branch, pages: 0 })),
+            input.from,
+            input.to,
+            state,
+            unverified,
+            (node, branch) => {
+              const c = keep(repoFullName, node);
+              if (c && !c.branches.includes(branch)) c.branches.push(branch);
+            },
+          );
+        }
+        const prNumbers = [...pullRequests.values()]
+          .filter((p) => p.repoFullName === repoFullName)
+          .map((p) => p.number);
+        await this.readPullCommits(
+          token,
+          repoFullName,
+          prNumbers,
+          state,
+          unverified,
+          (node, number) => {
+            const c = keep(repoFullName, node);
+            const ref = `${repoFullName}#${number}`; // live GitHub compare: current generation only (ADR-0015)
+            if (c && !c.pullRequests.includes(ref)) c.pullRequests.push(ref);
+          },
+        );
+      },
+    );
+
+    const snapshot: SprintGithubSnapshot = {
+      commits: [...commits.values()],
+      pullRequests: [...pullRequests.values()],
+      unverified,
+      coverage: {
+        collectedRepos: repos.size,
+        reposScanned: scanned.sort(),
+        branchesScanned,
+        branchesSkippedInactive,
+        pullRequestsOutsideCollectedRepos: prsOutside,
+        collectedThrough: Object.fromEntries(
+          [...repos.entries()].map(([repo, c]) => [
+            repo,
+            c.collectedThroughAt?.toISOString() ?? null,
+          ]),
+        ),
+        renamedRepos: renamed,
+        rateLimitRemaining: state.rateLimitRemaining,
+        durationMs: Date.now() - started,
+      },
+    };
+    this.logger.log(
+      `sprint verify tenant=${input.tenantId} repos=${scanned.length}/${repos.size} branches=${branchesScanned} ` +
+        `commits=${snapshot.commits.length} prs=${snapshot.pullRequests.length} unverified=${unverified.length} ` +
+        `durationMs=${snapshot.coverage.durationMs}`,
+    );
+    return snapshot;
+  }
+
+  /**
+   * One PR, read live for the sprint verification drill-down. Nothing is
+   * stored. Undefined when the repository is not collected, has no token, or
+   * GitHub returns no such PR.
+   */
+  async describePull(
+    tenantId: string,
+    repoFullName: string,
+    number: string,
+  ): Promise<PullRequestDetail | undefined> {
+    const repos = await this.collectedRepos(tenantId);
+    const connection = repos.get(repoFullName);
+    if (!connection || !/^\d+$/.test(number)) return undefined;
+    const token = await this.secrets.resolve(
+      tenantId,
+      connection.secretRef ?? '',
+    );
+    if (!token) return undefined;
+    const [owner, name] = repoFullName.split('/');
+    const res = await this.gql.query<{
+      repository?: {
+        pullRequest?: {
+          number?: number;
+          title?: string;
+          state?: string;
+          url?: string;
+          createdAt?: string;
+          mergedAt?: string | null;
+          closedAt?: string | null;
+          headRefName?: string;
+          author?: { login?: string } | null;
+          reviews?: {
+            nodes?: ({
+              state?: string;
+              submittedAt?: string | null;
+              author?: { __typename?: string; login?: string } | null;
+            } | null)[];
+          };
+        } | null;
+      } | null;
+    }>(
+      token,
+      `
+query PullDetail($owner: String!, $name: String!, $n: Int!) {
+  rateLimit { cost remaining resetAt }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $n) {
+      number title state url createdAt mergedAt closedAt headRefName author { login }
+      reviews(first: 20) { nodes { state submittedAt author { __typename login } } }
+    }
+  }
+}`,
+      { owner, name, n: Number(number) },
+    );
+    const pr = res.data?.repository?.pullRequest;
+    if (!pr || pr.number === undefined) return undefined;
+    const raw = (pr.state ?? '').toLowerCase();
+    return {
+      repoFullName,
+      number: String(pr.number),
+      title: pr.title ?? '',
+      branch: pr.headRefName ?? '',
+      state: raw === 'merged' ? 'merged' : raw === 'open' ? 'open' : 'closed',
+      authorLogin: pr.author?.login,
+      openedAt: pr.createdAt,
+      mergedAt: pr.mergedAt ?? undefined,
+      closedAt: pr.closedAt ?? undefined,
+      url: pr.url,
+      reviews: (pr.reviews?.nodes ?? [])
+        .filter(
+          (r): r is NonNullable<typeof r> =>
+            Boolean(r?.submittedAt) &&
+            (r?.state ?? '').toUpperCase() !== 'PENDING',
+        )
+        .map((r) => ({
+          reviewerLogin: r.author?.login,
+          isBot: r.author?.__typename === 'Bot',
+          state: (r.state ?? '').toLowerCase(),
+          submittedAt: r.submittedAt as string,
+        })),
+    };
   }
 
   // ------------------------------------------------------------------ reads
@@ -961,6 +1297,88 @@ query Search($q: String!, $after: String${withReviews ? ', $login: String!' : ''
     }
   }
 
+  /**
+   * Every PR opened in [from, to] in one organisation, with its first review.
+   * GitHub search stops at 1,000 results, so a window that matches more is
+   * halved until each half fits; a window under an hour that still does not
+   * fit is read as far as the cap allows and reported as truncated.
+   */
+  private async searchPullsOpenedIn(
+    token: string,
+    owner: string,
+    from: Date,
+    to: Date,
+    state: RunState,
+    unverified: UnverifiedScope[],
+  ): Promise<PrNode[]> {
+    const q = `is:pr org:${owner} created:${searchStamp(from)}..${searchStamp(to)}`;
+    const query = `
+query SprintPulls($q: String!, $after: String) {
+  rateLimit { cost remaining resetAt }
+  search(query: $q, type: ISSUE, first: ${SEARCH_PAGE}, after: $after) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes { __typename ... on PullRequest { number repository { nameWithOwner } title state createdAt mergedAt headRefName author { login }
+      reviews(first: 1, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) { nodes { submittedAt } } } }
+  }
+}`;
+    const nodes: PrNode[] = [];
+    let after: string | undefined;
+    for (let page = 0; ; page++) {
+      if (state.stopped()) {
+        unverified.push(haltedScope(state, 'pull_requests'));
+        return nodes;
+      }
+      const res = await this.gql.query<SearchData>(token, query, { q, after });
+      state.observe(res);
+      const search = res.data?.search;
+      if (!search || erroredUnder(res, 'search')) {
+        unverified.push({
+          kind: 'pull_requests',
+          reason: failureReason(res),
+          detail: `GitHub search "${q}" did not complete.`,
+        });
+        return nodes;
+      }
+      const count = search.issueCount ?? 0;
+      if (page === 0 && count > SEARCH_CEILING) {
+        const span = to.getTime() - from.getTime();
+        if (span > MIN_SEARCH_SPAN_MS) {
+          const mid = new Date(from.getTime() + Math.floor(span / 2));
+          const left = await this.searchPullsOpenedIn(
+            token,
+            owner,
+            from,
+            mid,
+            state,
+            unverified,
+          );
+          const right = await this.searchPullsOpenedIn(
+            token,
+            owner,
+            new Date(mid.getTime() + 1000),
+            to,
+            state,
+            unverified,
+          );
+          return [...left, ...right];
+        }
+        unverified.push({
+          kind: 'pull_requests',
+          reason: 'truncated',
+          detail: `GitHub search "${q}" matched ${count} results in under an hour; it returns at most ${SEARCH_CEILING}.`,
+        });
+      }
+      for (const n of search.nodes ?? []) {
+        if (n?.__typename === 'PullRequest') nodes.push(n);
+      }
+      if (!search.pageInfo?.hasNextPage || nodes.length >= SEARCH_CEILING) {
+        return nodes;
+      }
+      after = search.pageInfo.endCursor ?? undefined;
+    }
+  }
+
   private async activeBranches(
     token: string,
     repoFullName: string,
@@ -1096,19 +1514,22 @@ query Tips($owner: String!, $name: String!, $after: String) {
       };
       chunk.forEach((slot, i) => {
         vars[`q${i}`] = `refs/heads/${slot.branch}`;
-        vars[`a${i}`] = slot.author;
+        if (slot.author) vars[`a${i}`] = slot.author;
         vars[`c${i}`] = slot.cursor ?? null;
       });
       const query = `
 query Histories($owner: String!, $name: String!, $since: GitTimestamp!, $until: GitTimestamp!, ${chunk
-        .map((_, i) => `$q${i}: String!, $a${i}: CommitAuthor!, $c${i}: String`)
+        .map(
+          (slot, i) =>
+            `$q${i}: String!, ${slot.author ? `$a${i}: CommitAuthor!, ` : ''}$c${i}: String`,
+        )
         .join(', ')}) {
   rateLimit { cost remaining resetAt }
   repository(owner: $owner, name: $name) {
     ${chunk
       .map(
-        (_, i) =>
-          `h${i}: ref(qualifiedName: $q${i}) { target { ... on Commit { history(first: ${HISTORY_PAGE}, since: $since, until: $until, author: $a${i}, after: $c${i}) { pageInfo { hasNextPage endCursor } nodes { ${COMMIT_FIELDS} } } } } }`,
+        (slot, i) =>
+          `h${i}: ref(qualifiedName: $q${i}) { target { ... on Commit { history(first: ${HISTORY_PAGE}, since: $since, until: $until, ${slot.author ? `author: $a${i}, ` : ''}after: $c${i}) { pageInfo { hasNextPage endCursor } nodes { ${COMMIT_FIELDS} } } } } }`,
       )
       .join('\n    ')}
   }
@@ -1166,7 +1587,10 @@ query Histories($owner: String!, $name: String!, $since: GitTimestamp!, $until: 
           if (node) onCommit(node, slot.branch);
         }
         if (history.pageInfo?.hasNextPage) {
-          if (slot.pages + 1 < HISTORY_MAX_PAGES) {
+          if (
+            slot.pages + 1 <
+            (slot.author ? HISTORY_MAX_PAGES : SPRINT_HISTORY_MAX_PAGES)
+          ) {
             queue.push({
               ...slot,
               cursor: history.pageInfo.endCursor ?? undefined,
@@ -1176,7 +1600,7 @@ query Histories($owner: String!, $name: String!, $since: GitTimestamp!, $until: 
             dropBranch(
               slot,
               'truncated',
-              `More than ${HISTORY_PAGE * HISTORY_MAX_PAGES} of this developer’s commits on this branch in the range; the rest were not read.`,
+              `More than ${HISTORY_PAGE * (slot.author ? HISTORY_MAX_PAGES : SPRINT_HISTORY_MAX_PAGES)} ${slot.author ? 'of this developer’s ' : ''}commits on this branch in the range; the rest were not read.`,
             );
           }
         }
@@ -1371,5 +1795,22 @@ function haltedScope(
     ...(repoFullName ? { repoFullName } : {}),
     reason: state.halted?.reason ?? 'failed',
     detail: state.halted?.detail ?? 'The verification stopped early.',
+  };
+}
+function toSprintPull(node: PrNode): SprintVerifiedPull | undefined {
+  const pr = toPull(node);
+  if (!pr) return undefined;
+  const firstReviewAt = node.reviews?.nodes?.find(
+    (r) => r?.submittedAt,
+  )?.submittedAt;
+  return {
+    repoFullName: pr.repoFullName,
+    number: pr.number,
+    title: pr.title,
+    branch: pr.headRef ?? '',
+    state: pr.state,
+    authorLogin: pr.authorLogin,
+    openedAt: pr.openedAt,
+    ...(firstReviewAt ? { firstReviewAt } : {}),
   };
 }

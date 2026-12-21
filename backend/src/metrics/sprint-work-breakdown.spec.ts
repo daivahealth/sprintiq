@@ -120,6 +120,7 @@ describe('SprintHealthDetailService.workBreakdown', () => {
       listPullRequestsByRefs: jest
         .fn()
         .mockResolvedValue([pr('1', 'merged'), pr('2', 'open')]),
+      listPullRequestsOpenedIn: jest.fn().mockResolvedValue([]),
     } as unknown as jest.Mocked<CodeService>;
 
     correlation = {

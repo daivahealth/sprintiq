@@ -45,7 +45,7 @@ SprintIQ ships as a **modular monolith** (one NestJS deployable) plus its data s
               worker pods  ── pollers/rollups/rules/agents/notify ──► source APIs + Slack/Teams/email
 ```
 
-External egress (source API polling + outbound notifications) originates from **collector/worker** pods only — never from `api`.
+External egress (source API polling, background verification runs + outbound notifications) originates from **collector/worker** pods only. **One exception, decided 2026-12-21 ([ADR-0017](../ADR/0017-sprint-metric-verification.md)):** an admin-started, read-only verification read — the Developer page's "Verify against GitHub" and the sprint verification drill-down — may call GitHub and Jira from `api`. It reads, never writes, and is audit-logged before the call.
 
 ---
 
@@ -114,7 +114,7 @@ Manifests live under `deploy/` (Helm/Kustomize). Recommended shape:
 - **CronJobs / scheduler:** poller cadence, reconciliation, rollups, digests run in `worker` via the NestJS Scheduler. **There is no leader election today** — no Redis lock exists in the code, so every `worker` replica fires every cron. Jobs that must run once guard themselves in the database instead: the daily digest claims its `(tenant_id, reported_day)` run row before posting ([features/NOTIFICATIONS.md](../features/NOTIFICATIONS.md)), and the audit sync holds a per-tenant run claim. Until leader election exists, run one `worker` replica or confirm a job is self-guarding before scaling out.
 - **Secrets:** mounted from the cluster secret store / external-secrets operator → references resolved at runtime. No plaintext source credentials in manifests or env.
 - **Config:** `ConfigMap` for non-secret config; `Secret`/external-secret for credentials.
-- **Network policy:** only collector/worker pods may egress to the public internet (source APIs, Slack/Teams/email). `api` and `postgres` have no outbound internet need.
+- **Network policy:** collector/worker pods may egress to the public internet (source APIs, Slack/Teams/email). `api` needs outbound HTTPS to the GitHub and Jira APIs only, for admin-started read-only verification reads ([ADR-0017](../ADR/0017-sprint-metric-verification.md)); `postgres` has no outbound internet need.
 - **PodDisruptionBudgets + readiness/liveness** so the webhook receiver stays available during rollouts (missed webhooks are healed by pollers, but availability minimizes reliance on that).
 
 ### Scaling drivers (what to watch → what to scale)
@@ -180,6 +180,16 @@ Execution also respects the existing `GITHUB_BACKFILL_RATE_RESERVE` ([api/README
 | *(token)* | none | `secretRefs.copilotMetricsTokenRef` on the `github` configuration | Its own credential, never the collector's `tokenRef`. Either an org owner's classic PAT with `read:org`, or a fine-grained token with "View organization Copilot metrics". It must be SSO-authorized for the org. Seat status (`Seat, not used` / `No seat`) needs the **org-owner** classic PAT, because GitHub restricts the seats endpoint to owners; a fine-grained token gets usage only. Resolved by `SecretsService` (DB store, then env fallback); never store it in `values`. |
 
 **Prerequisite outside SprintIQ:** the org's (or enterprise's) **"Copilot usage metrics" policy must be enabled**. Otherwise GitHub refuses the report and the sync records `lastStatus: forbidden`.
+
+### 5.4 Sprint verification (`SPRINT_VERIFY_*`, [ADR-0017](../ADR/0017-sprint-metric-verification.md), 2026-12-21)
+
+| Variable | Default | Values | Purpose |
+|---|---|---|---|
+| `SPRINT_VERIFY_TIME_BUDGET_MS` | `900000` (15 min) | positive integer (ms) | Wall-clock ceiling for one run's GitHub and Jira reads. Whatever is unread when it expires is reported as not fully read, never as missing. A run still "running" 5 minutes past it is marked failed (abandoned). |
+| `SPRINT_VERIFY_JIRA_MAX_REQUESTS` | `200` | positive integer | Jira search pages one run may request. The Jira side also stops at its first 429. |
+| `SPRINT_VERIFY_RETENTION_DAYS` | `730` | positive integer (days) | Runs older than this are deleted by the daily purge (03:00, worker only), audited per tenant. |
+
+Runs are claimed by a worker-only cron every minute, one at a time and never two for one tenant; the GitHub side keeps `GITHUB_BACKFILL_RATE_RESERVE` for scheduled collection. **Migration:** `20261221100000_sprint_verification_run` adds one table and nothing else; apply it by hand on the host as usual (`npx prisma migrate deploy`), before the new build starts.
 
 ### 5.3 Developer activity verification (`GITHUB_VERIFY_*`, [DASHBOARDS.md §4.4.3](../features/DASHBOARDS.md))
 
@@ -350,7 +360,7 @@ Migration `20261130100000_github_repo_id_expand` adds nullable `repoId` columns 
 
 ## 7. Data, backup & retention
 
-- **PostgreSQL:** automated backups + PITR; the **raw-event store is the replay source of truth** — protect it (it lets you recompute graph/metrics after logic changes). Retention/archival policy configurable per tenant (compliance).
+- **PostgreSQL:** automated backups + PITR; the **raw-event store is the replay source of truth** — protect it (it lets you recompute graph/metrics after logic changes). No time-based retention exists in code for domain data or raw events; the one purge is for derived evidence — sprint verification runs, deleted after `SPRINT_VERIFY_RETENTION_DAYS` (default 730, §5.4). A per-tenant retention/archival policy is not implemented.
 - **Redis:** treated as ephemeral (queues / cache / rate-limit state); durable cursors live in PostgreSQL (BC-0), so Redis loss degrades throughput but does not lose data.
 - **pgvector embeddings:** rebuildable from source content; backed up with the DB.
 - **Tenant data residency:** single-tenant / regional deployments available for enterprise (architecture §17) — same image, isolated stack per region.

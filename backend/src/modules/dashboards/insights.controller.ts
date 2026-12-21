@@ -180,6 +180,14 @@ export const DASHBOARD_REGISTRY: {
           'Sprint Health’s own editable list of people — who Efforts shows. Admins only.',
         roles: [Role.ADMIN],
       },
+      {
+        key: 'sprint-health-verification',
+        title: 'Verification',
+        path: '/sprint-health/verification',
+        description:
+          'Check the commit-activity tiles of a sprint against Jira and GitHub, record by record (ADR-0017). Admins only.',
+        roles: [Role.ADMIN],
+      },
     ],
   },
   // ── Later (2026-10-15) ──────────────────────────────────────────────────

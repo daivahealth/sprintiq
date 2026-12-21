@@ -1,6 +1,10 @@
 import { istDateKey } from '../common/time';
 import { jiraSourceKeyOf } from '../correlation/developer-identity.util';
-import { PersonMatchStatus, ResolvedPerson } from './sprint-health-people';
+import {
+  PersonMatchStatus,
+  ResolvedPerson,
+  listMembership,
+} from './sprint-health-people';
 
 /**
  * Sprint Health → Daily check-ins: the calendar and the counting, free of any
@@ -288,33 +292,13 @@ export function scopeToPeopleList(input: {
   moves: ListedMove[];
   people: ResolvedPerson[];
 }): { rows: CheckInRow[]; roster: PeopleRoster; transitionsUncounted: number } {
-  let suppressed = 0;
-  const shown: ResolvedPerson[] = [];
-  for (const person of input.people) {
-    if (person.suppressed) {
-      suppressed++;
-    } else {
-      shown.push(person);
-    }
-  }
+  const { byAccount, byDeveloper, suppressed } = listMembership(input.people);
+  const shown = input.people.filter((person) => !person.suppressed);
 
   const rowKey = (person: ResolvedPerson) =>
     SETTLED.has(person.status) && person.developer
       ? person.developer
       : `person:${person.id}`;
-  const byAccount = new Map<string, ResolvedPerson>();
-  const byDeveloper = new Map<string, ResolvedPerson>();
-  for (const person of shown) {
-    if (!SETTLED.has(person.status)) {
-      continue;
-    }
-    for (const key of person.accountKeys) {
-      byAccount.set(key, person);
-    }
-    if (person.developer) {
-      byDeveloper.set(person.developer, person);
-    }
-  }
 
   const countedDays = new Set(
     input.days.filter((d) => d.counted).map((d) => d.date),

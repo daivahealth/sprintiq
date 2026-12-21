@@ -439,6 +439,23 @@ export class CodeService implements OnModuleInit {
   }
 
   /**
+   * Every PR opened inside a window, in any state — open, merged or closed —
+   * for Sprint Health's "PRs raised" (METRICS.md `sprint_commit_activity`),
+   * which links them to tickets by title or branch itself. Unlike
+   * `listPullRequestsByRefs`, no merged-only filter and no correlation edges.
+   */
+  listPullRequestsOpenedIn(
+    tenantId: string,
+    from: Date,
+    to: Date,
+  ): Promise<PullRequest[]> {
+    return this.prisma.pullRequest.findMany({
+      where: { tenantId, openedAt: { gte: from, lte: to } },
+      orderBy: { openedAt: 'asc' },
+    });
+  }
+
+  /**
    * PRs authored by one developer within a window (developer activity board).
    * Takes every login the developer authors under — see `CommitFilters`.
    */

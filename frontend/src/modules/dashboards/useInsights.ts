@@ -534,23 +534,49 @@ export interface CommitActivityView {
   prsRaised: number;
   prsOpen: number;
   prsMerged: number;
+  /** Closed without merging. Optional: an older API omits it. */
+  prsClosed?: number;
   prsReviewed: number;
   reviewedPct: number | null;
   avgHoursToFirstReview: number | null;
+  /** Open PRs with no review, opened over 24 hours ago. */
   prsWaitingOver24h: number;
+  /** Who the people counts cover. Optional: an older API omits it. */
+  population?: 'people_list' | 'everyone';
+  /** How the People list shaped the people counts; null while the list is empty. */
+  roster?: CommitActivityRoster | null;
+  /** Carried-over Sub-tasks and Bugs counted among the assigned. */
+  carriedOverAssigned?: number;
+  /** Stored copies of the same PR folded into one. */
+  prCopiesCollapsed?: number;
   /** How the commits were linked to the sprint. Optional: an older API sends `repos` instead. */
   linkage?: SprintCommitLinkage;
 }
 
+/** Backend `CommitActivityRoster`: counts only, never names. */
+export interface CommitActivityRoster {
+  listed: number;
+  counted: number;
+  gaps: number;
+  suppressed: number;
+  withoutGithub: number;
+  committersOffList: number;
+  assigneesOffList: number;
+}
+
 /**
- * Commits belong to the sprint when their message or branch names one of its
- * tickets (backend `SprintCommitLinkage`). Every count is authored commits in
- * the sprint's window, each SHA once.
+ * Commits belong to the sprint when the branch they were first seen on names
+ * one of its tickets — or, when that branch names none, their message does
+ * (backend `SprintCommitLinkage`). Every count is authored commits in the
+ * sprint's window, each SHA once.
  */
 export interface SprintCommitLinkage {
   sprintTickets: number;
   linkedCommits: number;
-  linkedViaBranchOnly: number;
+  /** Linked by message because the branch named no ticket. */
+  linkedViaMessage?: number;
+  /** Message named a sprint ticket, branch another ticket: not linked. */
+  setAsideByBranch?: number;
   otherTicketCommits: number;
   noTicketCommits: number;
   reposTouched: string[];

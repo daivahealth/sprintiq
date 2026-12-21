@@ -590,3 +590,149 @@ describe('GithubActivityVerifyService branchCommitsCollectedThrough across organ
     ).toBe('2026-10-27T09:35:00.000Z');
   });
 });
+
+describe('GithubActivityVerifyService.verifySprint', () => {
+  const tips: Handler = () =>
+    ok({
+      repository: {
+        refs: {
+          pageInfo: { hasNextPage: false },
+          nodes: [
+            {
+              name: 'ACT-1-login',
+              target: {
+                __typename: 'Commit',
+                committedDate: '2026-10-20T00:00:00Z',
+              },
+            },
+          ],
+        },
+      },
+    });
+  const pull = (number: number, createdAt: string, reviewedAt?: string) => ({
+    __typename: 'PullRequest',
+    number,
+    repository: { nameWithOwner: 'acme/api' },
+    title: `ACT-${number} change`,
+    state: 'OPEN',
+    createdAt,
+    mergedAt: null,
+    headRefName: `ACT-${number}-branch`,
+    author: { login: 'dev' },
+    reviews: { nodes: reviewedAt ? [{ submittedAt: reviewedAt }] : [] },
+  });
+
+  it('reads every author’s commits: the history query carries no author filter', async () => {
+    let historyQuery = '';
+    const { service } = build({
+      Tips: tips,
+      Histories: (_vars, query) => {
+        historyQuery = query;
+        return ok({
+          repository: {
+            h0: {
+              target: {
+                history: {
+                  pageInfo: { hasNextPage: false },
+                  nodes: [
+                    commitNode('a1', '2026-10-05T00:00:00Z', 'dev'),
+                    commitNode('a2', '2026-10-06T00:00:00Z', 'someone-else'),
+                  ],
+                },
+              },
+            },
+          },
+        });
+      },
+      SprintPulls: () =>
+        ok({
+          search: {
+            issueCount: 1,
+            pageInfo: { hasNextPage: false },
+            nodes: [pull(7, '2026-10-02T00:00:00Z', '2026-10-02T05:00:00Z')],
+          },
+        }),
+      PullCommits: () => ok({ repository: { p0: { commits: { nodes: [] } } } }),
+    });
+
+    const snap = await service.verifySprint({
+      tenantId: 't1',
+      from: FROM,
+      to: TO,
+    });
+
+    expect(historyQuery).not.toContain('author:');
+    expect(historyQuery).not.toContain('CommitAuthor');
+    expect(snap.commits.map((c) => c.sha).sort()).toEqual(['a1', 'a2']);
+    expect(snap.commits[0].branches).toEqual(['ACT-1-login']);
+    expect(snap.pullRequests).toEqual([
+      expect.objectContaining({
+        repoFullName: 'acme/api',
+        number: '7',
+        branch: 'ACT-7-branch',
+        state: 'open',
+        firstReviewAt: '2026-10-02T05:00:00Z',
+      }),
+    ]);
+    expect(snap.unverified).toEqual([]);
+  });
+
+  it('halves a PR search window that exceeds GitHub’s 1,000-result cap', async () => {
+    const queries: string[] = [];
+    const { service } = build({
+      Tips: () => ok({ repository: { refs: { pageInfo: {}, nodes: [] } } }),
+      SprintPulls: (vars) => {
+        const q = String(vars.q);
+        queries.push(q);
+        // The whole window is too big; each half fits.
+        const whole = q.includes(
+          `created:${searchStamp(FROM)}..${searchStamp(TO)}`,
+        );
+        return ok({
+          search: {
+            issueCount: whole ? 1500 : 1,
+            pageInfo: { hasNextPage: false },
+            nodes: whole ? [] : [pull(queries.length, '2026-10-10T00:00:00Z')],
+          },
+        });
+      },
+      PullCommits: () =>
+        ok({
+          repository: {
+            p0: { commits: { nodes: [] } },
+            p1: { commits: { nodes: [] } },
+          },
+        }),
+    });
+
+    const snap = await service.verifySprint({
+      tenantId: 't1',
+      from: FROM,
+      to: TO,
+    });
+
+    expect(queries).toHaveLength(3);
+    expect(snap.pullRequests).toHaveLength(2);
+    expect(snap.unverified).toEqual([]);
+  });
+
+  it('reports a search it could not complete instead of an empty answer', async () => {
+    const { service } = build({
+      Tips: () => ok({ repository: { refs: { pageInfo: {}, nodes: [] } } }),
+      SprintPulls: () => ({
+        erroredPaths: new Set(),
+        failed: true,
+      }),
+    });
+
+    const snap = await service.verifySprint({
+      tenantId: 't1',
+      from: FROM,
+      to: TO,
+    });
+
+    expect(snap.unverified).toEqual([
+      expect.objectContaining({ kind: 'pull_requests', reason: 'failed' }),
+    ]);
+  });
+});

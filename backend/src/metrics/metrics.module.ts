@@ -11,6 +11,7 @@ import { MetricsService } from './metrics.service';
 import { NoCommitDetectionService } from './no-commit-detection.service';
 import { SprintHealthDetailService } from './sprint-health-detail.service';
 import { SprintHealthPeopleService } from './sprint-health-people.service';
+import { SprintVerificationService } from './sprint-verification.service';
 
 /** BC-8 Metrics & Aggregation Engine + dashboard insight read models. */
 @Module({
@@ -36,6 +37,7 @@ import { SprintHealthPeopleService } from './sprint-health-people.service';
     SprintHealthPeopleService,
     NoCommitDetectionService,
     ActivityVerificationService,
+    SprintVerificationService,
   ],
   exports: [
     MetricsService,
@@ -45,6 +47,7 @@ import { SprintHealthPeopleService } from './sprint-health-people.service';
     SprintHealthPeopleService,
     NoCommitDetectionService,
     ActivityVerificationService,
+    SprintVerificationService,
   ],
 })
 export class MetricsModule {}
