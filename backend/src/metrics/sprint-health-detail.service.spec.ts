@@ -1513,7 +1513,20 @@ describe('SprintHealthDetailService.checkIns', () => {
       ...over,
     });
 
-    it('shows the listed people under the name on the list, and counts everyone else as uncounted', async () => {
+    // The week's moves, and the sprint-window read of who changed any of the
+    // projects' tickets (`distinct`), are told apart by their arguments.
+    const historyReads = (
+      week: ReturnType<typeof move>[],
+      changers: { authorLogin: string | null; authorName: string | null }[],
+    ) =>
+      history.findMany.mockImplementation(
+        async (args: { distinct?: unknown }) =>
+          args.distinct ? changers : week,
+      );
+
+    // 2026-12-21: only listed people involved in the selected projects'
+    // sprint tickets — assignee or status changer — are rows.
+    it('shows the involved listed people under the name on the list, and counts everyone else', async () => {
       people.resolve.mockResolvedValue([
         person({
           id: 'p1',
@@ -1522,18 +1535,35 @@ describe('SprintHealthDetailService.checkIns', () => {
         }),
         person({ id: 'p2', name: 'Asha K', status: 'unmatched' }),
         person({ id: 'p3', name: 'Quiet One', accountKeys: ['login:quiet'] }),
+        person({ id: 'p4', name: 'Elsewhere', accountKeys: ['login:other'] }),
       ]);
-      history.findMany.mockResolvedValue([
-        move('rahul', 'ACT-2', '2026-08-25T04:00:00Z'),
-        move('priya', 'ACT-2', '2026-08-26T05:00:00Z'),
-      ]);
+      planning.listItemsForSprint.mockResolvedValue([
+        { externalKey: 'ACT-1', type: 'story', assigneeLogin: 'quiet' },
+        { externalKey: 'ACT-2', type: 'subtask', title: 'Own sub-task' },
+      ] as never);
+      historyReads(
+        [
+          move('rahul', 'ACT-2', '2026-08-25T04:00:00Z'),
+          move('priya', 'ACT-2', '2026-08-26T05:00:00Z'),
+        ],
+        [
+          { authorLogin: 'rahul', authorName: 'rahul' },
+          { authorLogin: 'priya', authorName: 'priya' },
+        ],
+      );
 
-      const view = await service.checkIns('42');
+      const view = await service.checkIns('42', ['ACT']);
 
       expect(people.resolve).toHaveBeenCalledWith('t1');
       expect(view).toMatchObject({
         population: 'people_list',
-        roster: { listed: 3, shown: 3, gaps: 1, suppressed: 0 },
+        roster: {
+          listed: 4,
+          shown: 2,
+          gaps: 1,
+          notInvolved: 1,
+          suppressed: 0,
+        },
         transitionsUncounted: 1,
       });
       expect(
@@ -1541,7 +1571,36 @@ describe('SprintHealthDetailService.checkIns', () => {
       ).toEqual([
         ['Rahul Sharma', 'matched', [1, 0, 0, 0, 0], 1],
         ['Quiet One', 'matched', [0, 0, 0, 0, 0], 0],
-        ['Asha K', 'unmatched', [null, null, null, null, null], null],
+      ]);
+    });
+
+    it('reads involvement over every ticket of the projects, any type, across the whole sprint', async () => {
+      people.resolve.mockResolvedValue([
+        person({ id: 'p1', accountKeys: ['login:rahul'] }),
+      ]);
+      historyReads([], []);
+      await service.checkIns('42', ['ACT']);
+      const read = history.findMany.mock.calls.find(
+        ([args]) => (args as { distinct?: unknown }).distinct,
+      )![0];
+      expect(read.where).toEqual({
+        tenantId: 't1',
+        externalKey: { in: ['ACT-1', 'ACT-2', 'ACT-3'] },
+        transitionedAt: {
+          gte: new Date('2026-08-25T00:00:00.000+05:30'),
+          lte: new Date('2026-09-05T23:59:59.999+05:30'),
+        },
+      });
+    });
+
+    it('counts a status change on a story, not only a sub-task, as involvement', async () => {
+      people.resolve.mockResolvedValue([
+        person({ id: 'p1', name: 'Story Mover', accountKeys: ['login:sm'] }),
+      ]);
+      historyReads([], [{ authorLogin: 'sm', authorName: 'Story Mover' }]);
+      const view = await service.checkIns('42', ['ACT']);
+      expect(view!.rows.map((r) => [r.displayName, r.total])).toEqual([
+        ['Story Mover', 0],
       ]);
     });
 

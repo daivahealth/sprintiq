@@ -140,3 +140,23 @@ The Jira directory matched against is every account SprintIQ has seen — persis
 - The list itself (the People tab, its suggestions and pins) stays admin-only; the check-ins response carries no suggestions, pins or Jira account names.
 
 **Still needs this decision taken again:** using the list on any other board, notification or export, or exposing its match details to non-admins.
+
+## Amendment 2026-12-21 — Daily check-ins show only the people involved in the selected projects
+
+**Decided 2026-12-21 by the product owner**, who reported that the grid did not follow the board's project selection: every name on the list was a row whatever projects were picked, so people from other projects read 0 every day. The direction: "include only those developers in the daily check-ins list who have had at least one ticket involved with the corresponding project in the sprint window".
+
+**What changes.** The 2026-12-17 amendment's rows narrow to the listed people **involved** in at least one ticket of the selected projects in the sprint — any item the sprint holds in those projects, of any type, plus the sub-tasks of those items. Involved means either of these (`involvedEntryIds`, `backend/src/metrics/sprint-check-ins.ts`):
+
+- **Assignee:** the person is the ticket's current assignee.
+- **Status changer:** the person changed the ticket's status on any day of the sprint's planned window. The window covers the whole sprint, not just the page's week, so the rows stay the same from week to week.
+
+People are matched to the list as moves are: by Jira account, else by the developer the account bridges to. The figure is unchanged: distinct sub-tasks moved per person per IST day.
+
+**Conditions.**
+
+- **Quiet people still read 0.** An involved person with no moves this week reads 0 on the days that happened; they are never left out for being quiet.
+- **Uninvolved people are counted, not named.** Listed people who are not involved are counted in `roster.notInvolved` and disclosed under the grid.
+- **Gap rows are no longer shown.** A list entry with no settled Jira account cannot be tied to any ticket, so the 2026-12-17 gap row is gone. Such entries are counted in `roster.gaps` and disclosed. They are never zeros and never guessed.
+- **Unchanged:** suppressions, the disclosure of status changes by people not shown, and the grid's busiest-first order.
+
+**Still needs this decision taken again:** everything the 2026-12-17 amendment lists.

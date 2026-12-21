@@ -9,12 +9,20 @@ export function checkInNotes(view: CheckInsView): string[] {
   if (view.population !== 'people_list' || !view.roster) {
     return [];
   }
-  const out = ['Showing the people on the Sprint Health people list.'];
+  const out = [
+    'Showing the people on the Sprint Health people list who were assigned to, or changed the status of, at least one ticket in the selected projects this sprint.',
+  ];
   const { roster } = view;
+  if (roster.notInvolved > 0) {
+    const one = roster.notInvolved === 1;
+    out.push(
+      `${roster.notInvolved} ${one ? 'person' : 'people'} on the list had no ticket in the selected projects this sprint, so ${one ? 'is' : 'are'} not shown.`,
+    );
+  }
   if (roster.gaps > 0) {
     const one = roster.gaps === 1;
     out.push(
-      `${roster.gaps} of ${roster.shown} listed people ${one ? 'has' : 'have'} no settled Jira account, so ${one ? 'that row shows' : 'those rows show'} no counts.`,
+      `${roster.gaps} ${one ? 'person' : 'people'} on the list ${one ? 'has' : 'have'} no settled Jira account, so can’t be matched to a ticket and ${one ? 'is' : 'are'} not shown.`,
     );
   }
   if (roster.suppressed > 0) {
