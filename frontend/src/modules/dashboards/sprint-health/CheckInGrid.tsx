@@ -154,7 +154,7 @@ export function CheckInGrid({
           {d.rows.length === 0 ? (
             <p className="py-4 text-center text-sm text-fg-faint">
               {d.population === 'people_list'
-                ? 'Nobody on the Sprint Health people list can be shown.'
+                ? 'Nobody on the Sprint Health people list worked on these projects’ tickets this sprint.'
                 : d.days.some((day) => day.counted)
                   ? 'No sub-task status changes recorded this week.'
                   : 'These days have not happened yet.'}

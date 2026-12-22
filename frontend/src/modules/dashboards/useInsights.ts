@@ -709,15 +709,25 @@ export interface CheckInsView {
    * sprint and split where a month begins — never a day of another month.
    */
   days: CheckInDay[];
-  /** Sorted by `total` descending, people-list gaps last A–Z. */
+  /** Sorted by `total` descending. */
   rows: CheckInRow[];
   /**
-   * `people_list`: the rows are Sprint Health → People (2026-12-17).
+   * `people_list`: the rows are Sprint Health → People (2026-12-17) — only those
+   * assigned to, or who changed the status of, at least one of the selected
+   * projects' sprint tickets in the sprint window (2026-12-21).
    * `everyone`: everyone who moved a sub-task — only while that list is empty.
    */
   population: 'people_list' | 'everyone';
   /** Present for `people_list`, `null` otherwise. */
-  roster: { listed: number; shown: number; gaps: number; suppressed: number } | null;
+  roster: {
+    listed: number;
+    shown: number;
+    /** Listed names with no settled Jira account — not shown. */
+    gaps: number;
+    /** Settled listed people with no ticket in the selected projects — not shown. */
+    notInvolved: number;
+    suppressed: number;
+  } | null;
   /** Status changes on the page's days by people not shown. */
   transitionsUncounted: number;
   /** The range the pages cover, already clamped into the sprint. */

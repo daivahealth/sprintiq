@@ -25,8 +25,10 @@ import { isMergeCommit, partitionMerges } from './merge-commits';
 import {
   CheckInsView,
   ListedMove,
+  TicketInvolvement,
   buildCheckInRows,
   checkInWeek,
+  involvedEntryIds,
   scopeToPeopleList,
   sprintDateBounds,
 } from './sprint-check-ins';
@@ -838,10 +840,12 @@ export class SprintHealthDetailService {
    * type once per sprint; the two are not expected to agree. Who a person is
    * does agree: same Jira bridge, same exclusions.
    *
-   * **Who the rows are** (2026-12-17, ADR-0014 amendment): everyone on Sprint
+   * **Who the rows are** (2026-12-17, ADR-0014 amendment): the people on Sprint
    * Health → People, matched to Jira exactly as the Efforts page matches them
-   * (`scopeToPeopleList`). Only while that list is empty does the grid fall
-   * back to everyone who moved a sub-task.
+   * (`scopeToPeopleList`) — and since 2026-12-21 only those involved in at
+   * least one of the selected projects' sprint tickets in the sprint window:
+   * its assignee, or someone who changed its status. Only while that list is
+   * empty does the grid fall back to everyone who moved a sub-task.
    */
   async checkIns(
     sprintExternalId: string,
@@ -877,10 +881,14 @@ export class SprintHealthDetailService {
         .map((item) => [item.externalKey, item.title]),
     );
     const subtaskKeys = [...titleByKey.keys()];
+    // Every ticket of the selected projects in the sprint, any type — what
+    // "involved" is read against on the people list (2026-12-21).
+    const tickets = [...items, ...children];
+    const ticketKeys = [...new Set(tickets.map((item) => item.externalKey))];
 
-    const transitions =
+    const [transitions, involvedChangers] = await Promise.all([
       subtaskKeys.length > 0 && counted.length > 0
-        ? await this.prisma.issueStatusHistory.findMany({
+        ? this.prisma.issueStatusHistory.findMany({
             where: {
               tenantId,
               externalKey: { in: subtaskKeys },
@@ -900,7 +908,26 @@ export class SprintHealthDetailService {
               transitionedAt: true,
             },
           })
-        : [];
+        : Promise.resolve([]),
+      // Who changed the status of any of those tickets in the sprint's whole
+      // window — not just this week, so the rows hold still across pages.
+      people.length > 0 && ticketKeys.length > 0
+        ? this.prisma.issueStatusHistory.findMany({
+            where: {
+              tenantId,
+              externalKey: { in: ticketKeys },
+              transitionedAt: {
+                gte: istDayStart(bounds.from),
+                lte: istDayEnd(bounds.to),
+              },
+            },
+            select: { authorLogin: true, authorName: true },
+            distinct: ['authorLogin', 'authorName'],
+          })
+        : Promise.resolve(
+            [] as { authorLogin: string | null; authorName: string | null }[],
+          ),
+    ]);
 
     // The same Jira-side bridge `productivity` builds, so the same person
     // keys identically on both panels.
@@ -918,7 +945,7 @@ export class SprintHealthDetailService {
     // Reads what the bridge above does not carry: exclusions an admin set on
     // the Jira account itself, and people who were never an assignee.
     const authors = new Map<string, { login: string; name: string | null }>();
-    for (const t of transitions) {
+    for (const t of [...transitions, ...involvedChangers]) {
       if (t.authorLogin && !authors.has(t.authorLogin)) {
         authors.set(t.authorLogin, {
           login: t.authorLogin,
@@ -929,6 +956,13 @@ export class SprintHealthDetailService {
     const resolved = await this.identities.resolveJiraPeople(tenantId, [
       ...authors.values(),
     ]);
+    const bridgeOf = (login: string | null, name: string | null) =>
+      (login ? developerByJiraLogin.get(login) : undefined) ??
+      (name ? developerByJiraName.get(name) : undefined) ??
+      (login
+        ? (resolved.get(jiraSourceKeyOf({ login }) ?? '')?.developer ??
+          undefined)
+        : undefined);
 
     const moves: ListedMove[] = [];
     for (const t of transitions) {
@@ -973,7 +1007,30 @@ export class SprintHealthDetailService {
     }
 
     if (people.length > 0) {
-      const scoped = scopeToPeopleList({ days: week.days, moves, people });
+      // Involved: assigned to, or changed the status of, at least one of the
+      // selected projects' sprint tickets in the sprint window (2026-12-21).
+      const involvement: TicketInvolvement[] = [
+        ...tickets
+          .filter((item) => item.assigneeLogin || item.assigneeName)
+          .map((item) => ({
+            login: item.assigneeLogin,
+            name: item.assigneeName,
+            developer: bridgeOf(item.assigneeLogin, item.assigneeName),
+          })),
+        ...involvedChangers
+          .filter((t) => t.authorLogin)
+          .map((t) => ({
+            login: t.authorLogin,
+            name: t.authorName,
+            developer: bridgeOf(t.authorLogin, t.authorName),
+          })),
+      ];
+      const scoped = scopeToPeopleList({
+        days: week.days,
+        moves,
+        people,
+        involved: involvedEntryIds(people, involvement),
+      });
       return {
         ...week,
         rows: scoped.rows,
