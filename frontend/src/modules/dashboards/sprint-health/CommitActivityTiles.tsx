@@ -1,4 +1,5 @@
 import type { CommitActivityRoster, CommitActivityView, SprintCommitLinkage } from '../useInsights';
+import { ASSIGNED_MEANING, metricHelp } from './commit-activity-help';
 import { Tip } from './metal';
 import { SectionTitle, Tile as Stat } from './parts';
 
@@ -20,6 +21,7 @@ export function CommitActivityTiles({ data }: { data: CommitActivityView }) {
       <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-5">
         <Stat
           label="Developers who committed"
+          help={`${metricHelp('committers', data.population)} “Assigned” is ${ASSIGNED_MEANING}`}
           value={data.committers}
           hint={`of ${data.assignees} assigned to sprint${
             data.population === 'people_list' ? ' · People list' : ''
@@ -27,29 +29,31 @@ export function CommitActivityTiles({ data }: { data: CommitActivityView }) {
         />
         <Stat
           label="Commits this sprint"
+          help={metricHelp('commits')}
           value={data.commits}
           hint={[
             data.commitsPerDay === null ? null : `${data.commitsPerDay}/day avg`,
             // Merges are out of the count (METRICS.md §0); say how many.
-            data.mergeCommitsExcluded ? `${data.mergeCommitsExcluded} merges not counted` : null,
+            data.mergeCommitsExcluded ? `${plural(data.mergeCommitsExcluded, 'merge commit')} not counted` : null,
           ]
             .filter(Boolean)
             .join(' · ') || undefined}
         />
-        <Stat label="PRs raised" value={data.prsRaised}
+        <Stat label="PRs raised" help={metricHelp('prsRaised')} value={data.prsRaised}
           hint={[
             `${data.prsOpen} open`,
             `${data.prsMerged} merged`,
-            data.prsClosed ? `${data.prsClosed} closed` : null,
+            data.prsClosed ? `${data.prsClosed} closed without merging` : null,
           ]
             .filter(Boolean)
             .join(', ')} />
-        <Stat label="PRs reviewed" value={data.prsReviewed}
+        <Stat label="PRs reviewed" help={metricHelp('prsReviewed')} value={data.prsReviewed}
           hint={data.reviewedPct === null ? undefined : `${data.reviewedPct}% of raised PRs`} />
         <Stat
           label="Avg time to first review"
+          help={metricHelp('firstReview')}
           value={data.avgHoursToFirstReview === null ? '—' : `${data.avgHoursToFirstReview}h`}
-          hint={data.prsWaitingOver24h > 0 ? `${data.prsWaitingOver24h} PRs waiting >24h` : undefined}
+          hint={data.prsWaitingOver24h > 0 ? `${plural(data.prsWaitingOver24h, 'open PR')} waiting >24h` : undefined}
           // Amber only when something is actually waiting — the average
           // alone doesn't say whether anyone is blocked right now.
           valueClassName={data.prsWaitingOver24h > 0 ? 'text-warning-fg' : undefined}

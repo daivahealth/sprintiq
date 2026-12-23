@@ -16,6 +16,8 @@ import { FreshnessNote } from '../FreshnessNote';
 import { useProjects } from '../useCatalog';
 import { useSprintCatalog } from '../useInsights';
 import { ErrorCard, LoadingCard, SprintPicker } from '../widgets';
+import { BASIS_HELP, COLUMN_HELP, STATUS_HELP, metricHelp } from './commit-activity-help';
+import { Tip } from './metal';
 import { Panel, SectionTitle } from './parts';
 import {
   isActive,
@@ -128,6 +130,25 @@ export function SprintHealthVerificationPage() {
   );
 }
 
+/** A term with its meaning on hover or keyboard focus, underlined like the Board's. */
+function Explained({
+  text,
+  help,
+  align = 'start',
+}: {
+  text: string;
+  help: string;
+  align?: 'start' | 'center' | 'end';
+}) {
+  return (
+    <Tip content={help} align={align}>
+      <span tabIndex={0} className="cursor-help underline decoration-dotted underline-offset-2">
+        {text}
+      </span>
+    </Tip>
+  );
+}
+
 function RunReport({ run }: { run: VerificationRun }) {
   if (isActive(run)) {
     return (
@@ -150,6 +171,7 @@ function RunReport({ run }: { run: VerificationRun }) {
           As of {run.asOf ? new Date(run.asOf).toLocaleString() : '—'}
           {run.window && (run.window.sprintOpen ? ' · sprint open' : ' · sprint closed')}
         </span>
+        {!run.error && <span className="basis-full text-xs text-fg-subtle">{STATUS_HELP[run.status]}</span>}
       </div>
       {run.error && <p className="mb-3 text-sm text-danger-fg">{run.error}</p>}
 
@@ -158,21 +180,25 @@ function RunReport({ run }: { run: VerificationRun }) {
           <thead>
             <TableHeadRow>
               <th className="py-2 text-left">Metric</th>
-              <th className="text-right">SprintIQ</th>
-              <th className="text-right">Jira/GitHub</th>
-              <th className="text-right">Difference</th>
-              <th className="text-left pl-4">Basis</th>
-              <th className="text-left">Complete</th>
+              <th className="text-right"><Explained text="SprintIQ" help={COLUMN_HELP.sprintiq} align="end" /></th>
+              <th className="text-right"><Explained text="Jira/GitHub" help={COLUMN_HELP.source} align="end" /></th>
+              <th className="text-right"><Explained text="Difference" help={COLUMN_HELP.difference} align="end" /></th>
+              <th className="text-left pl-4"><Explained text="Basis" help={COLUMN_HELP.basis} align="end" /></th>
+              <th className="text-left"><Explained text="Complete" help={COLUMN_HELP.complete} align="end" /></th>
             </TableHeadRow>
           </thead>
           <tbody>
             {summary.metrics.map((m) => (
               <TableBodyRow key={m.metric} hoverable={false}>
-                <td className="py-2 text-fg">{METRIC_LABEL[m.metric]}</td>
+                <td className="py-2 text-fg">
+                  <Explained text={METRIC_LABEL[m.metric]} help={metricHelp(m.metric)} />
+                </td>
                 <td className="text-right tabular-nums">{formatValue(m.sprintiq)}</td>
                 <td className="text-right tabular-nums">{formatValue(m.source)}</td>
                 <td className="text-right tabular-nums">{formatDelta(m)}</td>
-                <td className="pl-4 text-fg-muted">{BASIS_LABEL[m.basis]}</td>
+                <td className="pl-4 text-fg-muted">
+                  <Explained text={BASIS_LABEL[m.basis]} help={BASIS_HELP[m.basis]} align="end" />
+                </td>
                 <td className={m.complete ? 'text-fg-muted' : 'text-warning-fg'}>
                   {m.complete ? 'Yes' : 'Partly read'}
                 </td>
