@@ -796,6 +796,7 @@ Rule:
 - **Collectors (BC-1) are the only code that talks to source systems** — inbound webhooks *and* outbound polling/API calls. No other context calls a source API or receives its webhooks.
 - Each source is an **isolated collector**: typed API client (OAuth/app-install/PAT + token refresh), webhook receiver (per-provider signature verification), and scheduled poller (pagination, rate-limit backoff, incremental-sync cursors, backfill).
 - **One internal ingestion pipeline** for every event (push or pull): verify → idempotency → raw-event store → normalize → canonical domain event. No source-specific writes scattered across domain tables.
+- **Read-only verification reads** (2026-10-29, extended 2026-12-21, [ADR-0017](../ADR/0017-sprint-metric-verification.md)) also live in the collector context: `GithubActivityVerifyService` and `JiraSprintVerifyService` re-read a source to check what SprintIQ stored, and write nothing — no raw event, envelope, cursor or domain row. Their answers are evidence about the pipeline, never input to it.
 - SprintIQ owns validation, business rules, metrics, AI, dashboards, analytics, persistence — end to end, in tested, version-controlled code.
 
 ### 11.2 Inbound integration patterns

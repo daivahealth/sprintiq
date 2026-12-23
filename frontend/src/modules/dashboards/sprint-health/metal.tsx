@@ -84,18 +84,27 @@ export function Tip({
   children,
   className,
   style,
+  align = 'center',
 }: {
   content: ReactNode;
   children: ReactNode;
   className?: string;
   style?: CSSProperties;
+  /** `start` opens rightwards from the trigger's left edge, `end` leftwards from its right. */
+  align?: 'start' | 'center' | 'end';
 }) {
   return (
     <span className={cn('group/tip relative inline-flex', className)} style={style}>
       {children}
       <span
         role="tooltip"
-        className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 w-max max-w-xs -translate-x-1/2 translate-y-1 rounded border border-border bg-popover px-2.5 py-1.5 text-xs text-fg-secondary opacity-0 transition duration-150 group-hover/tip:translate-y-0 group-hover/tip:opacity-100 group-focus-within/tip:translate-y-0 group-focus-within/tip:opacity-100"
+        className={cn(
+          'pointer-events-none absolute bottom-full z-20 mb-2 w-max max-w-xs translate-y-1 whitespace-normal text-left font-normal normal-case tracking-normal',
+          align === 'center' && 'left-1/2 -translate-x-1/2',
+          align === 'start' && 'left-0',
+          align === 'end' && 'right-0',
+          'rounded border border-border bg-popover px-2.5 py-1.5 text-xs text-fg-secondary opacity-0 transition duration-150 group-hover/tip:translate-y-0 group-hover/tip:opacity-100 group-focus-within/tip:translate-y-0 group-focus-within/tip:opacity-100',
+        )}
       >
         {content}
       </span>

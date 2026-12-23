@@ -1142,6 +1142,52 @@ model MetricValue {
   @@map("metrics_value")
 }
 
+/// One admin-started, read-only verification of a sprint's Code Commit
+/// Activity tiles against Jira and GitHub (ADR-0017). Derived evidence, not a
+/// domain entity: it stores identifiers and cause codes only — never names,
+/// emails, logins, titles or messages — and is hard-deleted after
+/// SPRINT_VERIFY_RETENTION_DAYS (default 730) by a daily worker job.
+model SprintVerificationRun {
+  id                String    @id
+  tenantId          String
+  sprintExternalId  String
+  /// Sorted project keys in scope; [] = every project.
+  projects          String[]
+  /// Stable key of `projects` ("" = every project), for the one-active-run guard.
+  scopeKey          String
+  /// Always a person: there are no automatic runs.
+  actorUserId       String
+  /// queued | running | match | discrepancies | incomplete | failed
+  status            String
+  /// "active" while queued or running, NULL once final — so the unique index
+  /// below allows one active run per sprint and scope, and any number of past ones.
+  activeSlot        String?
+  requestedAt       DateTime  @default(now())
+  startedAt         DateTime?
+  finishedAt        DateTime?
+  /// The single "now" both sides are evaluated at.
+  asOf              DateTime?
+  /// The sprint window the run used: { from, to, sprintOpen }.
+  window            Json?
+  /// The signed-off rules the run checked (METRICS.md `sprint_commit_activity`).
+  definitionVersion String
+  /// Per metric { sprintiq, source, delta, complete, basis }, per-code counts, unmapped counts.
+  summary           Json?
+  /// Capped discrepancy tuples [metricsMask, code, ref, diffs?].
+  items             Json?
+  /// Scope-level reasons a part of a source was not fully read.
+  unverified        Json?
+  /// Repos scanned, rate remaining, requests, itemsTruncated, durationMs.
+  coverage          Json?
+  error             String?
+
+  @@unique([tenantId, sprintExternalId, scopeKey, activeSlot])
+  @@index([tenantId, sprintExternalId, requestedAt])
+  @@index([tenantId, requestedAt])
+  @@index([status, requestedAt])
+  @@map("metrics_sprint_verification_run")
+}
+
 /// The editable roster of developers whose daily activity is tracked by the
 /// digest notification.
 ///

@@ -12,6 +12,7 @@ import { DeveloperRolesController } from './developer-roles.controller';
 import { InsightsController } from './insights.controller';
 import { ReleasePlanController } from './release-plan.controller';
 import { SprintHealthPeopleController } from './sprint-health-people.controller';
+import { SprintVerificationController } from './sprint-verification.controller';
 import { TeamActivityController } from './team-activity.controller';
 import { TrackedDevelopersController } from './tracked-developers.controller';
 import { WatchlistExclusionsController } from './watchlist-exclusions.controller';
@@ -37,6 +38,7 @@ import { WatchlistExclusionsController } from './watchlist-exclusions.controller
     TeamActivityController,
     TrackedDevelopersController,
     SprintHealthPeopleController,
+    SprintVerificationController,
     WatchlistExclusionsController,
     DeveloperRolesController,
   ],

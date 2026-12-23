@@ -25,6 +25,7 @@ import {
 import { DeliveryDashboard } from '../modules/dashboards/DeliveryDashboard';
 import { SprintHealthEffortsPage } from '../modules/dashboards/sprint-health/EffortsPage';
 import { SprintHealthPeoplePage } from '../modules/dashboards/sprint-health/PeoplePage';
+import { SprintHealthVerificationPage } from '../modules/dashboards/sprint-health/VerificationPage';
 import { SprintHealthSection } from '../modules/dashboards/sprint-health/SprintHealthSection';
 import { TopRepos } from '../modules/dashboards/TopRepos';
 import { StyleguidePage } from '../modules/styleguide/StyleguidePage';
@@ -102,7 +103,8 @@ export function AppRouter() {
       />
       <Route path="/delivery-explorer" element={<Page><DeliveryDashboard /></Page>} />
       {/* Sprint Health is the Board plus, for admins, Efforts (ADR-0014) and
-          People — the list Efforts shows (2026-12-02).
+          People — the list Efforts shows (2026-12-02) — and Verification
+          (ADR-0017, 2026-12-21).
           The Board is the index route — not a redirect — so Velocity's
           `/sprint-health?projects=&sprint=` links keep working unchanged. */}
       <Route path="/sprint-health" element={<Page><SprintHealthSection /></Page>}>
@@ -120,6 +122,14 @@ export function AppRouter() {
           element={
             <RequireRole role="admin">
               <SprintHealthPeoplePage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="verification"
+          element={
+            <RequireRole role="admin">
+              <SprintHealthVerificationPage />
             </RequireRole>
           }
         />

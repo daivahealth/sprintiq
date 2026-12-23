@@ -20,7 +20,28 @@ import {
 } from '../modules/planning/planning.service';
 import { attributeCommit } from './developer-activity.service';
 import { distinctCommitsBySha } from './commit-dedupe';
-import { candidateTicketKeys, ticketKeysByCommit } from './developer-tickets';
+import {
+  TicketLinkSource,
+  candidateTicketKeys,
+  firstSeenBranches,
+  ticketKeysByCommit,
+} from './developer-tickets';
+import {
+  ASSIGNED_ISSUE_TYPES,
+  ActivityPeople,
+  CommitActivityRoster,
+  CommitAttribution,
+  activityPeople,
+  StatusTransition,
+  TileAssignee,
+  distinctPullRequests,
+  prSprintKeys,
+  prTiles,
+  scopeActivityToPeople,
+  tileCommitLink,
+  tileKeyReader,
+  wasOpenDuring,
+} from './sprint-commit-activity';
 import { isMergeCommit, partitionMerges } from './merge-commits';
 import {
   CheckInsView,
@@ -46,18 +67,24 @@ export interface SprintWindowDates {
 /**
  * How the sprint's commits were found, and how much of the window they cover.
  *
- * Git has no sprint field, so a commit belongs to the sprint only when its
- * message or a branch it was on names one of the sprint's own tickets (in the
- * projects in scope). Every count here is over authored commits in the
- * sprint's window, each SHA once.
+ * Git has no sprint field, so a commit belongs to the sprint only when the
+ * branch it was first seen on names one of the sprint's own tickets (in the
+ * projects in scope) — or, when that branch names no ticket at all, its
+ * message does (METRICS.md `sprint_commit_activity`, 2026-12-21). Every count
+ * here is over authored commits in the sprint's window, each SHA once.
  */
 export interface SprintCommitLinkage {
   /** The sprint's tickets in scope — what a commit has to name. */
   sprintTickets: number;
-  /** Commits naming a sprint ticket — the population every tile counts. */
+  /** Commits linked to a sprint ticket — the population the commit tile counts. */
   linkedCommits: number;
-  /** Of `linkedCommits`, the ones whose branch named the ticket but whose message did not. */
-  linkedViaBranchOnly: number;
+  /** Of `linkedCommits`, the ones linked by their message because their branch named no ticket. */
+  linkedViaMessage: number;
+  /**
+   * Commits whose message names a sprint ticket but whose branch names a
+   * different ticket — the branch wins, so they are not linked.
+   */
+  setAsideByBranch: number;
   /** Commits naming a ticket of the projects in scope that is not in this sprint. */
   otherTicketCommits: number;
   /**
@@ -72,10 +99,61 @@ export interface SprintCommitLinkage {
   truncated: boolean;
 }
 
+/**
+ * The commit-activity view and the records behind each of its numbers, for
+ * the sprint verification (ADR-0017). In-process only: never stored or sent.
+ */
+export interface CommitActivityRecords {
+  view: CommitActivityView;
+  sprint: Sprint;
+  window: SprintWindowDates;
+  /** The sprint's item keys in scope — what a commit, PR or branch has to name. */
+  sprintKeys: string[];
+  /** Commits the tiles count, merges included, one per SHA. */
+  commits: Commit[];
+  /** SHA → the branch each commit of the window was first seen on (several when tied or copied). */
+  firstSeenBranches: ReadonlyMap<string, string[]>;
+  /** PRs the tiles count, one per GitHub PR. */
+  prs: PullRequest[];
+  /** Sub-tasks and Bugs behind "assigned", carried-over ones marked. */
+  assignedIssues: {
+    key: string;
+    type: string;
+    projectKey: string;
+    carried: boolean;
+    assigneeLogin: string | null;
+    assigneeName: string | null;
+  }[];
+  /** The people-count keying, applied to both sides of a run. */
+  people: ActivityPeople;
+  /** How a commit author counts, by the tile's own rule. */
+  attribute(commit: {
+    authorLogin: string | null;
+    authorEmail: string | null;
+  }): CommitAttribution;
+  /** The developer a Jira account bridges to, if any. */
+  bridge(login: string | null, name: string | null): string | undefined;
+}
+
 /** The sprint's ticket-linked GitHub activity, shared by two panels. */
 interface LinkedWork {
-  /** Linked commits, merges included — callers split them. */
+  /**
+   * Linked commits, merges included — callers split them. Linked by message
+   * or first-seen branch: the rule the productivity grade and the work
+   * breakdown read. The commit tiles read `tileCommits`.
+   */
   commits: Commit[];
+  /** Commits linked under the tiles' rule (branch first, else message), merges included. */
+  tileCommits: Commit[];
+  /** SHA → first-seen branches, for every commit read in the window. */
+  firstSeenBranches: ReadonlyMap<string, string[]>;
+  /**
+   * Every PR opened inside the window whose title or branch names a sprint
+   * ticket, in any state, one row per GitHub PR — the tiles' "PRs raised".
+   */
+  tilePrs: PullRequest[];
+  /** Stored copies of the same PR folded into one in `tilePrs` (ADR-0015). */
+  prCopiesCollapsed: number;
   /** PRs implementing a sprint ticket, opened inside the window. */
   prs: PullRequest[];
   /** Reviews on any PR implementing a sprint ticket, submitted inside the window. */
@@ -232,15 +310,23 @@ export interface CommitActivityView {
   prsRaised: number;
   prsOpen: number;
   prsMerged: number;
+  /** Closed without merging. */
+  prsClosed: number;
   prsReviewed: number;
   reviewedPct: number | null;
   avgHoursToFirstReview: number | null;
+  /** Open PRs with no review, opened over 24 hours ago. */
   prsWaitingOver24h: number;
+  /** Who the people counts cover: the People list, or everyone while it is empty. */
+  population: 'people_list' | 'everyone';
+  /** How the People list shaped the people counts; null while the list is empty. */
+  roster: CommitActivityRoster | null;
+  /** Carried-over Sub-tasks and Bugs counted among the assigned. */
+  carriedOverAssigned: number;
+  /** Stored copies of the same PR folded into one (ADR-0015). */
+  prCopiesCollapsed: number;
   linkage: SprintCommitLinkage;
 }
-
-/** A PR waiting this long with no first review is flagged as waiting. */
-const REVIEW_WAIT_THRESHOLD_HOURS = 24;
 
 /**
  * How long one sprint's linked work is reused. The sprint-health route asks
@@ -421,95 +507,241 @@ export class SprintHealthDetailService {
 
   /**
    * Five commit-activity tiles: who committed, PR flow, and review latency —
-   * over the sprint's own window and the GitHub work linked to its tickets.
+   * over the sprint's own window and the GitHub work linked to its tickets,
+   * under the rules in `sprint-commit-activity.ts` (METRICS.md
+   * `sprint_commit_activity`, signed off 2026-12-21).
    */
   async commitActivity(
     sprintExternalId: string,
     projects: string[] = [],
+    asOf: Date = new Date(),
   ): Promise<CommitActivityView | null> {
     const tenantId = this.tenantContext.requireTenantId();
+    const records = await this.commitActivityRecords(
+      tenantId,
+      sprintExternalId,
+      projects,
+      asOf,
+    );
+    return records?.view ?? null;
+  }
+
+  /**
+   * The commit-activity tiles AND the records behind every number, for the
+   * sprint verification (ADR-0017): the board and the verifier count with the
+   * same code, so a run checks exactly what the board shows. `fresh` skips the
+   * 30-second linked-work cache, which a verification run must not read.
+   * Tenant explicit: a run executes on a worker, outside any request.
+   */
+  async commitActivityRecords(
+    tenantId: string,
+    sprintExternalId: string,
+    projects: string[],
+    asOf: Date,
+    { fresh = false }: { fresh?: boolean } = {},
+  ): Promise<CommitActivityRecords | null> {
     const found = await this.sprintWindow(tenantId, sprintExternalId);
     if (!found) {
       return null;
     }
-    const { win } = found;
+    const { sprint, win } = found;
 
-    const [items, index] = await Promise.all([
+    const [items, index, jiraIndex, people] = await Promise.all([
       this.planning.listItemsForSprint(tenantId, sprintExternalId, projects),
       this.identities.attributionIndex(tenantId),
+      this.identities.jiraAssigneeIndex(tenantId),
+      this.people.resolve(tenantId),
     ]);
-    const { commits, prs, linkage } = await this.linkedWork(
-      tenantId,
-      win,
-      items,
-      projects,
-    );
+    const [work, carried] = await Promise.all([
+      fresh
+        ? this.computeLinkedWork(tenantId, win, items, projects)
+        : this.linkedWork(tenantId, win, items, projects),
+      this.carriedOverAssigned(
+        tenantId,
+        sprintExternalId,
+        items,
+        projects,
+        win,
+      ),
+    ]);
+    const { tileCommits, tilePrs, prCopiesCollapsed, linkage } = work;
 
     // Bots, deprovisioned accounts and admin-withheld entities stay OUT of
     // this head-count — it is read against a Jira-assignee denominator ("N of
     // M assigned") that can never contain any of them — but their commits
-    // still count in `commits.length` below. Matches `bridgeCoverage`'s rule
+    // still count in `commits` below. Matches `bridgeCoverage`'s rule
     // exactly: excluded from figures that count people, not from the work.
     // Merge commits are out of the commit count (METRICS.md §0) but still mark
     // their author as having committed — merging is real work in the sprint.
-    const { authored } = partitionMerges(commits);
-    const committers = new Set<string>();
-    for (const commit of commits) {
+    const attribute = (commit: {
+      authorLogin: string | null;
+      authorEmail: string | null;
+    }): CommitAttribution => {
       const person = attributeCommit(commit, index);
-      if (
+      const mapped = commit.authorLogin
+        ? index.byLogin.has(commit.authorLogin)
+        : Boolean(
+            commit.authorEmail &&
+            index.byEmail.has(commit.authorEmail.toLowerCase()),
+          );
+      const counted = Boolean(
         person &&
         !isBotDeveloper(person) &&
         !isAnonymizedAccount(person) &&
-        !index.excluded.has(person)
-      ) {
-        committers.add(person);
-      }
-    }
-
-    const assignees = new Set<string>();
-    for (const item of items) {
-      const who = item.assigneeLogin ?? item.assigneeName;
-      if (who) {
-        assignees.add(who);
-      }
-    }
-
-    const reviewed = prs.filter((pr) => pr.firstReviewAt !== null);
-    const reviewHours = reviewed
-      .filter((pr) => pr.openedAt)
-      .map(
-        (pr) =>
-          (pr.firstReviewAt!.getTime() - pr.openedAt!.getTime()) / 3_600_000,
+        !index.excluded.has(person),
       );
+      return { developer: person, mapped, counted };
+    };
+    const { authored } = partitionMerges(tileCommits);
+    const committers = new Set<string>();
+    for (const commit of tileCommits) {
+      const a = attribute(commit);
+      if (a.counted) committers.add(a.developer!);
+    }
 
-    const waitThresholdMs = REVIEW_WAIT_THRESHOLD_HOURS * 3_600_000;
-    const now = Date.now();
-    const prsWaitingOver24h = prs.filter(
-      (pr) =>
-        pr.firstReviewAt === null &&
-        pr.openedAt !== null &&
-        now - pr.openedAt.getTime() > waitThresholdMs,
-    ).length;
+    // "Assigned": the sprint's Sub-tasks and Bugs, plus carried-over issues
+    // open in the window, each with the developer its account bridges to.
+    const developerByJiraLogin = new Map<string, string>();
+    const developerByJiraName = new Map<string, string>();
+    for (const [developer, refs] of jiraIndex.byDeveloper) {
+      for (const login of refs.logins)
+        developerByJiraLogin.set(login, developer);
+      for (const name of refs.names) developerByJiraName.set(name, developer);
+    }
+    const bridge = (login: string | null, name: string | null) =>
+      (login ? developerByJiraLogin.get(login) : undefined) ??
+      (name ? developerByJiraName.get(name) : undefined);
+    const carriedKeys = new Set(carried.map((item) => item.externalKey));
+    const assignedIssues = [
+      ...items.filter((item) => ASSIGNED_ISSUE_TYPES.has(item.type)),
+      ...carried,
+    ];
+    const assigned: TileAssignee[] = [];
+    for (const item of assignedIssues) {
+      if (!item.assigneeLogin && !item.assigneeName) {
+        continue;
+      }
+      assigned.push({
+        login: item.assigneeLogin,
+        name: item.assigneeName,
+        developer: bridge(item.assigneeLogin, item.assigneeName),
+      });
+    }
 
-    return {
-      committers: committers.size,
-      assignees: assignees.size,
+    // When Sprint Health's People list has entries, only listed people count,
+    // on both sides (ADR-0014 amendment 2026-12-21); while it is empty, every
+    // committer and assignee does, as before.
+    let committerCount: number;
+    let assigneeCount: number;
+    let roster: CommitActivityRoster | null = null;
+    if (people.length > 0) {
+      const scoped = scopeActivityToPeople({
+        committers,
+        assignees: assigned,
+        people,
+      });
+      committerCount = scoped.committers.size;
+      assigneeCount = scoped.assignees.size;
+      roster = scoped.roster;
+    } else {
+      committerCount = committers.size;
+      assigneeCount = new Set(
+        assigned.map((a) => (a.login ?? a.name) as string),
+      ).size;
+    }
+
+    const pr = prTiles(tilePrs, asOf);
+    const view: CommitActivityView = {
+      committers: committerCount,
+      assignees: assigneeCount,
       commits: authored.length,
-      mergeCommitsExcluded: commits.length - authored.length,
+      mergeCommitsExcluded: tileCommits.length - authored.length,
       commitsPerDay:
         win.dayKeys.length > 0
           ? round1(authored.length / win.dayKeys.length)
           : null,
-      prsRaised: prs.length,
-      prsOpen: prs.filter((pr) => pr.state === 'open').length,
-      prsMerged: prs.filter((pr) => pr.state === 'merged').length,
-      prsReviewed: reviewed.length,
-      reviewedPct: pct(reviewed.length, prs.length),
-      avgHoursToFirstReview:
-        reviewHours.length > 0 ? round1(mean(reviewHours)) : null,
-      prsWaitingOver24h,
+      prsRaised: pr.prsRaised,
+      prsOpen: pr.prsOpen,
+      prsMerged: pr.prsMerged,
+      prsClosed: pr.prsClosed,
+      prsReviewed: pr.prsReviewed,
+      reviewedPct: pct(pr.prsReviewed, pr.prsRaised),
+      avgHoursToFirstReview: pr.avgHoursToFirstReview,
+      prsWaitingOver24h: pr.prsWaitingOver24h,
+      population: people.length > 0 ? 'people_list' : 'everyone',
+      roster,
+      carriedOverAssigned: carried.length,
+      prCopiesCollapsed,
       linkage,
     };
+    return {
+      view,
+      sprint,
+      window: win,
+      sprintKeys: items.map((item) => item.externalKey),
+      commits: tileCommits,
+      firstSeenBranches: work.firstSeenBranches,
+      prs: tilePrs,
+      assignedIssues: assignedIssues.map((item) => ({
+        key: item.externalKey,
+        type: item.type,
+        projectKey: item.projectKey,
+        carried: carriedKeys.has(item.externalKey),
+        assigneeLogin: item.assigneeLogin,
+        assigneeName: item.assigneeName,
+      })),
+      people: activityPeople(people),
+      attribute,
+      bridge,
+    };
+  }
+
+  /**
+   * Rule 1's carried-over issues: Sub-tasks and Bugs that belong to the
+   * sprint but are stored under another sprint id, in a project in scope,
+   * and open at some moment of the window.
+   */
+  private async carriedOverAssigned(
+    tenantId: string,
+    sprintExternalId: string,
+    items: Story[],
+    projects: string[],
+    win: SprintWindowDates,
+  ): Promise<Story[]> {
+    const candidates = (
+      await this.planning.listCarriedOverInto(
+        tenantId,
+        sprintExternalId,
+        items.map((item) => item.externalKey),
+      )
+    ).filter(
+      (item) =>
+        ASSIGNED_ISSUE_TYPES.has(item.type) &&
+        (projects.length === 0 || projects.includes(item.projectKey)),
+    );
+    if (candidates.length === 0) {
+      return [];
+    }
+    const transitions = await this.prisma.issueStatusHistory.findMany({
+      where: {
+        tenantId,
+        externalKey: { in: candidates.map((item) => item.externalKey) },
+        transitionedAt: { lte: win.to },
+      },
+      select: {
+        externalKey: true,
+        fromCategory: true,
+        toCategory: true,
+        transitionedAt: true,
+      },
+    });
+    const byKey = new Map<string, StatusTransition[]>();
+    for (const t of transitions) {
+      byKey.set(t.externalKey, [...(byKey.get(t.externalKey) ?? []), t]);
+    }
+    return candidates.filter((item) =>
+      wasOpenDuring(item, byKey.get(item.externalKey) ?? [], win.from, win.to),
+    );
   }
 
   /**
@@ -1584,17 +1816,14 @@ export class SprintHealthDetailService {
     // tickets the commit was never for (developer-tickets.ts).
     const links = await this.code.branchesForCommits(tenantId, page.commits);
     const keysById = ticketKeysByCommit(page.commits, links);
-    const keysBySha = new Map<string, Map<string, Set<string>>>();
-    for (const c of page.commits) {
-      const merged = keysBySha.get(c.sha) ?? new Map<string, Set<string>>();
-      for (const [key, sources] of keysById.get(commitRef(c.repoId, c.sha))
-        ?.credited ?? []) {
-        const into = merged.get(key) ?? new Set<string>();
-        for (const s of sources) into.add(s);
-        merged.set(key, into);
-      }
-      keysBySha.set(c.sha, merged);
-    }
+    const keysBySha = keysAcrossCopies(page.commits, keysById);
+    // The tiles also accept loosely written keys (`act-123`); the grade and
+    // the work breakdown keep the strict reading they were decided on.
+    const readTileKeys = tileKeyReader(sprintKeys);
+    const tileKeysBySha = keysAcrossCopies(
+      page.commits,
+      ticketKeysByCommit(page.commits, links, { keysOf: readTileKeys }),
+    );
 
     // Keys outside the sprint are resolved only to tell "another ticket of
     // this project" apart from "a key Jira does not know" (`UTF-8`, a typo).
@@ -1613,7 +1842,11 @@ export class SprintHealthDetailService {
     const linked: Commit[] = [];
     const ticketsBySha = new Map<string, string[]>();
     const repos = new Set<string>();
-    let linkedViaBranchOnly = 0;
+    // The tiles' rule (branch first, else message) beside the rule the
+    // productivity grade and work breakdown keep reading.
+    const tileLinked: Commit[] = [];
+    let linkedViaMessage = 0;
+    let setAsideByBranch = 0;
     let otherTicketCommits = 0;
     let noTicketCommits = 0;
     const offSprintKeys = new Map<string, number>();
@@ -1629,6 +1862,19 @@ export class SprintHealthDetailService {
       projects.includes(key.split('-')[0] ?? '');
     for (const commit of commits) {
       const keys = keysBySha.get(commit.sha) ?? new Map<string, Set<string>>();
+      const tile = tileCommitLink(
+        tileKeysBySha.get(commit.sha) ?? new Map(),
+        sprintKeys,
+      );
+      if (tile.hits.length > 0) {
+        tileLinked.push(commit);
+        repos.add(commit.repoFullName);
+        if (tile.via === 'message' && !isMergeCommit(commit)) {
+          linkedViaMessage += 1;
+        }
+      } else if (tile.setAsideByBranch && !isMergeCommit(commit)) {
+        setAsideByBranch += 1;
+      }
       const hits = [...keys].filter(([key]) => sprintKeys.has(key));
       if (hits.length > 0) {
         linked.push(commit);
@@ -1636,7 +1882,6 @@ export class SprintHealthDetailService {
           commit.sha,
           hits.map(([key]) => key),
         );
-        repos.add(commit.repoFullName);
         continue;
       }
       // The disclosure counts are over authored commits, like the tiles.
@@ -1655,16 +1900,18 @@ export class SprintHealthDetailService {
         if (named.length === 0) bump(untaggedByRepo, commit.repoFullName);
       }
     }
-    for (const commit of partitionMerges(linked).authored) {
-      const keys = keysBySha.get(commit.sha)!;
-      const byMessage = [...keys].some(
-        ([key, sources]) => sprintKeys.has(key) && sources.has('message'),
-      );
-      if (!byMessage) linkedViaBranchOnly += 1;
-    }
-
     const refs = [...new Set([...refsByStory.values()].flat())];
-    const allPrs = await this.code.listPullRequestsByRefs(tenantId, refs);
+    const [allPrs, openedInWindow] = await Promise.all([
+      this.code.listPullRequestsByRefs(tenantId, refs),
+      this.code.listPullRequestsOpenedIn(tenantId, win.from, win.to),
+    ]);
+    // "PRs raised": linked by title or branch, any state — read straight from
+    // the PR rows, so un-rekeyed correlation edges cannot hide them.
+    const tile = distinctPullRequests(
+      openedInWindow.filter(
+        (pr) => prSprintKeys(pr, sprintKeys, readTileKeys).length > 0,
+      ),
+    );
     const reviews =
       allPrs.length > 0
         ? await this.prisma.prReview.findMany({
@@ -1681,6 +1928,10 @@ export class SprintHealthDetailService {
 
     return {
       commits: linked,
+      tileCommits: tileLinked,
+      firstSeenBranches: firstSeenBranches(links),
+      tilePrs: tile.prs,
+      prCopiesCollapsed: tile.collapsed,
       prs: allPrs.filter(
         (pr) => pr.openedAt && pr.openedAt >= win.from && pr.openedAt <= win.to,
       ),
@@ -1694,8 +1945,9 @@ export class SprintHealthDetailService {
       untaggedByRepo,
       linkage: {
         sprintTickets: sprintKeys.size,
-        linkedCommits: partitionMerges(linked).authored.length,
-        linkedViaBranchOnly,
+        linkedCommits: partitionMerges(tileLinked).authored.length,
+        linkedViaMessage,
+        setAsideByBranch,
         otherTicketCommits,
         noTicketCommits,
         reposTouched: [...repos].sort(),
@@ -1834,8 +2086,26 @@ function addDays(date: Date, days: number): Date {
   return new Date(date.getTime() + days * 86_400_000);
 }
 
-function mean(values: number[]): number {
-  return values.reduce((a, b) => a + b, 0) / values.length;
+/** Each SHA's credited keys, merged across every stored copy of the commit. */
+function keysAcrossCopies(
+  commits: { repoId: string; sha: string }[],
+  keysById: ReadonlyMap<
+    string,
+    { credited: ReadonlyMap<string, ReadonlySet<TicketLinkSource>> }
+  >,
+): Map<string, Map<string, Set<TicketLinkSource>>> {
+  const bySha = new Map<string, Map<string, Set<TicketLinkSource>>>();
+  for (const c of commits) {
+    const merged = bySha.get(c.sha) ?? new Map<string, Set<TicketLinkSource>>();
+    for (const [key, sources] of keysById.get(commitRef(c.repoId, c.sha))
+      ?.credited ?? []) {
+      const into = merged.get(key) ?? new Set<TicketLinkSource>();
+      for (const s of sources) into.add(s);
+      merged.set(key, into);
+    }
+    bySha.set(c.sha, merged);
+  }
+  return bySha;
 }
 
 function round1(value: number): number {

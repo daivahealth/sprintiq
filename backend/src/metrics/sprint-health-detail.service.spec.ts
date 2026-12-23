@@ -43,33 +43,52 @@ function defaultCommits() {
   }));
 }
 
-/** 3 sprint items, each assigned to a different person. */
+/**
+ * 4 sprint items: three Sub-tasks and Bugs, each assigned to a different
+ * person, and a Story whose assignee is not counted ("of N assigned" covers
+ * Sub-tasks and Bugs only).
+ */
 function defaultItems() {
   return [
     {
       id: 'story-1',
       externalKey: 'ACT-1',
+      type: 'subtask',
+      projectKey: 'ACT',
       assigneeLogin: 'alice',
       assigneeName: 'Alice A',
     },
     {
       id: 'story-2',
       externalKey: 'ACT-2',
+      type: 'bug',
+      projectKey: 'ACT',
       assigneeLogin: 'bob',
       assigneeName: 'Bob B',
     },
     {
       id: 'story-3',
       externalKey: 'ACT-3',
+      type: 'subtask',
+      projectKey: 'ACT',
       assigneeLogin: 'carol',
       assigneeName: 'Carol C',
+    },
+    {
+      id: 'story-4',
+      externalKey: 'ACT-4',
+      type: 'story',
+      projectKey: 'ACT',
+      assigneeLogin: 'dave',
+      assigneeName: 'Dave D',
     },
   ];
 }
 
 /**
- * 2 PRs: one merged and reviewed, one still open and unreviewed since well
- * before the 24h waiting threshold (opened 2026-08-27, "now" 2026-08-31).
+ * 2 PRs naming sprint tickets: one merged and reviewed, one still open and
+ * unreviewed since well before the 24h waiting threshold (opened 2026-08-27,
+ * "now" 2026-08-31).
  */
 function defaultPrs() {
   return [
@@ -77,6 +96,8 @@ function defaultPrs() {
       repoFullName: 'org/act-api',
       repoId: '7001',
       externalNumber: '1',
+      title: 'ACT-1 add endpoint',
+      branch: 'feature/endpoint',
       authorLogin: 'alice',
       state: 'merged',
       openedAt: new Date('2026-08-26T00:00:00.000Z'),
@@ -87,6 +108,8 @@ function defaultPrs() {
       repoFullName: 'org/act-api',
       repoId: '7001',
       externalNumber: '2',
+      title: 'Login screen',
+      branch: 'ACT-2-login',
       authorLogin: 'bob',
       state: 'open',
       openedAt: new Date('2026-08-27T00:00:00.000Z'),
@@ -96,13 +119,34 @@ function defaultPrs() {
   ];
 }
 
+/** A People-list entry as `SprintHealthPeopleService.resolve` returns one. */
+function listed(
+  over: Partial<ResolvedPerson> & { id: string },
+): ResolvedPerson {
+  return {
+    name: over.id,
+    jiraAccountId: null,
+    status: 'matched',
+    accountKeys: [],
+    jiraNames: [],
+    developer: null,
+    suppressed: null,
+    suggestions: [],
+    ...over,
+  };
+}
+
 describe('SprintHealthDetailService.commitActivity', () => {
   let planning: jest.Mocked<PlanningService>;
   let code: jest.Mocked<CodeService>;
   let identities: jest.Mocked<DeveloperIdentityService>;
   let correlation: jest.Mocked<CorrelationService>;
   let tenantContext: jest.Mocked<TenantContextService>;
-  let prisma: { prReview: { findMany: jest.Mock } };
+  let people: { resolve: jest.Mock };
+  let prisma: {
+    prReview: { findMany: jest.Mock };
+    issueStatusHistory: { findMany: jest.Mock };
+  };
   let service: SprintHealthDetailService;
 
   beforeEach(() => {
@@ -119,6 +163,7 @@ describe('SprintHealthDetailService.commitActivity', () => {
       ),
       listSprints: jest.fn().mockResolvedValue([]),
       listItemsForSprint: jest.fn().mockResolvedValue(defaultItems()),
+      listCarriedOverInto: jest.fn().mockResolvedValue([]),
       findByKeys: jest.fn().mockResolvedValue([]),
     } as unknown as jest.Mocked<PlanningService>;
 
@@ -127,7 +172,8 @@ describe('SprintHealthDetailService.commitActivity', () => {
         .fn()
         .mockResolvedValue({ commits: defaultCommits(), truncated: false }),
       branchesForCommits: jest.fn().mockResolvedValue([]),
-      listPullRequestsByRefs: jest.fn().mockResolvedValue(defaultPrs()),
+      listPullRequestsByRefs: jest.fn().mockResolvedValue([]),
+      listPullRequestsOpenedIn: jest.fn().mockResolvedValue(defaultPrs()),
     } as unknown as jest.Mocked<CodeService>;
 
     identities = {
@@ -136,6 +182,9 @@ describe('SprintHealthDetailService.commitActivity', () => {
         byEmail: new Map<string, string>(),
         displayNames: new Map<string, string>(),
         excluded: new Set<string>(),
+      }),
+      jiraAssigneeIndex: jest.fn().mockResolvedValue({
+        byDeveloper: new Map(),
       }),
     } as unknown as jest.Mocked<DeveloperIdentityService>;
 
@@ -149,8 +198,12 @@ describe('SprintHealthDetailService.commitActivity', () => {
       requireTenantId: jest.fn().mockReturnValue('t1'),
     } as unknown as jest.Mocked<TenantContextService>;
 
+    // An empty People list: everyone counts, as before the list existed.
+    people = { resolve: jest.fn().mockResolvedValue([]) };
+
     prisma = {
       prReview: { findMany: jest.fn().mockResolvedValue([]) },
+      issueStatusHistory: { findMany: jest.fn().mockResolvedValue([]) },
     };
 
     service = new SprintHealthDetailService(
@@ -160,7 +213,7 @@ describe('SprintHealthDetailService.commitActivity', () => {
       code,
       identities,
       correlation,
-      {} as never,
+      people as unknown as SprintHealthPeopleService,
     );
   });
 
@@ -173,10 +226,16 @@ describe('SprintHealthDetailService.commitActivity', () => {
     expect(await service.commitActivity('999')).toBeNull();
   });
 
-  it('counts committers against the sprint assignee roster', async () => {
-    // 2 people committed; 3 people are assigned items in the sprint.
+  it('counts committers against the assignees of the sprint Sub-tasks and Bugs', async () => {
+    // 2 people committed; 3 people are assigned Sub-tasks or Bugs. Dave's
+    // Story does not make him "assigned".
     const view = await service.commitActivity('42');
-    expect(view).toMatchObject({ committers: 2, assignees: 3 });
+    expect(view).toMatchObject({
+      committers: 2,
+      assignees: 3,
+      population: 'everyone',
+      roster: null,
+    });
   });
 
   // Bots and deprovisioned accounts stay out of `committers` — a head-count
@@ -239,27 +298,31 @@ describe('SprintHealthDetailService.commitActivity', () => {
   // A sprint with no reviewed PR has no average. Reporting 0 would say
   // "reviewed instantly", the opposite of the truth.
   it('reports a null first-review average when nothing has been reviewed', async () => {
-    code.listPullRequestsByRefs.mockResolvedValue([
-      {
-        authorLogin: 'a',
-        openedAt: new Date('2026-08-26'),
-        firstReviewAt: null,
-        mergedAt: null,
-      },
+    code.listPullRequestsOpenedIn.mockResolvedValue([
+      { ...defaultPrs()[1] },
     ] as unknown as PullRequest[]);
     const view = await service.commitActivity('42');
     expect(view?.avgHoursToFirstReview).toBeNull();
     expect(view?.prsReviewed).toBe(0);
   });
 
-  it('counts PRs still waiting over 24h for a first review', async () => {
+  it('counts only open PRs as waiting over 24h for a first review', async () => {
+    code.listPullRequestsOpenedIn.mockResolvedValue([
+      ...defaultPrs(),
+      // Merged without a review: no longer waiting for anyone.
+      {
+        ...defaultPrs()[0],
+        externalNumber: '9',
+        firstReviewAt: null,
+      },
+    ] as unknown as PullRequest[]);
     const view = await service.commitActivity('42');
     expect(view?.prsWaitingOver24h).toBe(1);
   });
 
-  // Git has no sprint field: a commit is this sprint's only when it names one
-  // of the sprint's tickets, in its message or on a branch it was seen on —
-  // not because it landed in a repo the project once touched.
+  // Git has no sprint field: a commit is this sprint's only when the branch it
+  // was first seen on names one of the sprint's tickets — or, when that branch
+  // names no ticket, its message does.
   describe('ticket linkage', () => {
     const commit = (sha: string, message: string, extra = {}) => ({
       sha,
@@ -280,6 +343,13 @@ describe('SprintHealthDetailService.commitActivity', () => {
       >['commits'],
       truncated: false,
     });
+    const branch = (sha: string, name: string) => ({
+      repoFullName: 'org/shared',
+      repoId: '7002',
+      branch: name,
+      sha,
+      firstSeenAt: new Date('2026-08-01T00:00:00.000Z'),
+    });
 
     it('reads the whole window, not a repo list', async () => {
       await service.commitActivity('42');
@@ -289,11 +359,11 @@ describe('SprintHealthDetailService.commitActivity', () => {
       });
     });
 
-    it('counts commits naming a sprint ticket and sorts the rest into disclosed buckets', async () => {
+    it('counts commits linked to a sprint ticket and sorts the rest into disclosed buckets', async () => {
       code.listCommitsPage.mockResolvedValue(
         page([
-          commit('a', 'ACT-1 add endpoint'),
-          commit('b', 'tidy up'), // linked by its branch only
+          commit('a', 'ACT-1 add endpoint'), // message; its branch names none
+          commit('b', 'tidy up'), // linked by its branch
           commit('c', 'ACT-99 backlog work'), // this project, not this sprint
           commit('d', 'PAY-7 another project'), // neither bucket
           commit('e', 'no ticket at all'),
@@ -302,13 +372,8 @@ describe('SprintHealthDetailService.commitActivity', () => {
         ]),
       );
       code.branchesForCommits.mockResolvedValue([
-        {
-          repoFullName: 'org/shared',
-          repoId: '7002',
-          branch: 'feature/ACT-2-login',
-          sha: 'b',
-          firstSeenAt: new Date('2026-08-01T00:00:00.000Z'),
-        },
+        branch('a', 'develop'),
+        branch('b', 'feature/ACT-2-login'),
       ]);
       planning.findByKeys.mockResolvedValue([
         { externalKey: 'ACT-99', projectKey: 'ACT' },
@@ -320,13 +385,38 @@ describe('SprintHealthDetailService.commitActivity', () => {
       expect(view?.commits).toBe(2);
       expect(view?.mergeCommitsExcluded).toBe(1);
       expect(view?.linkage).toEqual({
-        sprintTickets: 3,
+        sprintTickets: 4,
         linkedCommits: 2,
-        linkedViaBranchOnly: 1,
+        linkedViaMessage: 1,
+        setAsideByBranch: 0,
         otherTicketCommits: 1,
         noTicketCommits: 2,
         reposTouched: ['org/shared'],
         truncated: false,
+      });
+    });
+
+    it('lets the branch decide when branch and message name different tickets', async () => {
+      code.listCommitsPage.mockResolvedValue(
+        page([
+          // Message names a sprint ticket, branch names another one.
+          commit('a', 'ACT-1 small fix'),
+          // Branch names a sprint ticket, message names another one.
+          commit('b', 'ACT-99 follow-up'),
+        ]),
+      );
+      code.branchesForCommits.mockResolvedValue([
+        branch('a', 'ACT-99-cleanup'),
+        branch('b', 'ACT-2-login'),
+      ]);
+
+      const view = await service.commitActivity('42');
+
+      expect(view?.commits).toBe(1);
+      expect(view?.linkage).toMatchObject({
+        linkedCommits: 1,
+        linkedViaMessage: 0,
+        setAsideByBranch: 1,
       });
     });
 
@@ -353,7 +443,7 @@ describe('SprintHealthDetailService.commitActivity', () => {
       const view = await service.commitActivity('42');
 
       expect(view?.commits).toBe(1);
-      expect(view?.linkage.linkedViaBranchOnly).toBe(1);
+      expect(view?.linkage.linkedViaMessage).toBe(0);
     });
 
     it('does not link a commit through a sprint ticket’s branch it only reached later', async () => {
@@ -361,18 +451,9 @@ describe('SprintHealthDetailService.commitActivity', () => {
       // from it afterwards and so carries the commit too.
       code.listCommitsPage.mockResolvedValue(page([commit('a', 'hotfix')]));
       code.branchesForCommits.mockResolvedValue([
+        branch('a', '4.61.x'),
         {
-          repoFullName: 'org/shared',
-          repoId: '7002',
-          branch: '4.61.x',
-          sha: 'a',
-          firstSeenAt: new Date('2026-08-01T00:00:00.000Z'),
-        },
-        {
-          repoFullName: 'org/shared',
-          repoId: '7002',
-          branch: '4.61.x-ACT-1-x',
-          sha: 'a',
+          ...branch('a', '4.61.x-ACT-1-x'),
           firstSeenAt: new Date('2026-08-05T00:00:00.000Z'),
         },
       ]);
@@ -382,24 +463,68 @@ describe('SprintHealthDetailService.commitActivity', () => {
       expect(view?.linkage.linkedCommits).toBe(0);
     });
 
-    it('takes PRs from the sprint tickets, opened inside the window', async () => {
-      code.listPullRequestsByRefs.mockResolvedValue([
+    it('raises every PR opened in the window whose title or branch names a sprint ticket, in any state', async () => {
+      code.listPullRequestsOpenedIn.mockResolvedValue([
         ...defaultPrs(),
         {
           ...defaultPrs()[0],
           externalNumber: '3',
-          openedAt: new Date('2026-08-01T00:00:00.000Z'),
+          title: 'Abandoned ACT-3 spike',
+          branch: 'spike',
+          state: 'closed',
+          firstReviewAt: null,
         },
-      ] as unknown as Awaited<
-        ReturnType<CodeService['listPullRequestsByRefs']>
-      >);
+        // Names only a ticket outside the sprint.
+        {
+          ...defaultPrs()[0],
+          externalNumber: '4',
+          title: 'ACT-99 backlog',
+          branch: 'ACT-99',
+        },
+        // Linked only through a commit message: not counted.
+        {
+          ...defaultPrs()[0],
+          externalNumber: '5',
+          title: 'Refactor',
+          branch: 'refactor',
+          commitMessages: ['ACT-1 part'],
+        },
+      ] as unknown as PullRequest[]);
 
       const view = await service.commitActivity('42');
 
-      expect(code.listPullRequestsByRefs).toHaveBeenCalledWith('t1', [
-        '7001#1',
-      ]);
-      expect(view?.prsRaised).toBe(2);
+      expect(code.listPullRequestsOpenedIn).toHaveBeenCalledWith(
+        't1',
+        defaultSprint().startAt,
+        new Date('2026-08-31T00:00:00.000Z'),
+      );
+      expect(view).toMatchObject({
+        prsRaised: 3,
+        prsOpen: 1,
+        prsMerged: 1,
+        prsClosed: 1,
+        prsReviewed: 1,
+        avgHoursToFirstReview: 4,
+      });
+    });
+
+    it('folds a PR stored under both its legacy and numeric repo id into one', async () => {
+      code.listPullRequestsOpenedIn.mockResolvedValue([
+        {
+          ...defaultPrs()[0],
+          repoId: 'legacy:org/act-api',
+          firstReviewAt: null,
+        },
+        defaultPrs()[0],
+      ] as unknown as PullRequest[]);
+
+      const view = await service.commitActivity('42');
+
+      expect(view).toMatchObject({
+        prsRaised: 1,
+        prsReviewed: 1,
+        prCopiesCollapsed: 1,
+      });
     });
 
     it('reports a truncated window read', async () => {
@@ -412,12 +537,168 @@ describe('SprintHealthDetailService.commitActivity', () => {
     });
   });
 
+  describe('carried-over issues', () => {
+    const carried = (over: Record<string, unknown>) => ({
+      id: 'old-1',
+      externalKey: 'ACT-50',
+      type: 'subtask',
+      projectKey: 'ACT',
+      sprintExternalId: '41',
+      status: 'In Progress',
+      statusCategory: 'indeterminate',
+      resolvedAt: null,
+      assigneeLogin: 'erin',
+      assigneeName: 'Erin E',
+      ...over,
+    });
+
+    it('counts the assignee of a carried-over issue open during the window', async () => {
+      planning.listCarriedOverInto.mockResolvedValue([carried({})] as never);
+
+      const view = await service.commitActivity('42');
+
+      expect(planning.listCarriedOverInto).toHaveBeenCalledWith('t1', '42', [
+        'ACT-1',
+        'ACT-2',
+        'ACT-3',
+        'ACT-4',
+      ]);
+      expect(view).toMatchObject({ assignees: 4, carriedOverAssigned: 1 });
+    });
+
+    it('leaves out carried-over issues done before the window, of other types, or of other projects', async () => {
+      planning.listCarriedOverInto.mockResolvedValue([
+        carried({
+          externalKey: 'ACT-51',
+          status: 'Done',
+          statusCategory: 'done',
+          resolvedAt: new Date('2026-08-10T00:00:00.000Z'),
+        }),
+        carried({ externalKey: 'ACT-52', type: 'story' }),
+        carried({ externalKey: 'PAY-53', projectKey: 'PAY' }),
+      ] as never);
+
+      const view = await service.commitActivity('42', ['ACT']);
+
+      expect(view).toMatchObject({ assignees: 3, carriedOverAssigned: 0 });
+    });
+
+    it('reads recorded transitions to tell whether a carried-over issue was open', async () => {
+      planning.listCarriedOverInto.mockResolvedValue([
+        // Done now, but reopened during the window and closed again.
+        carried({
+          status: 'Done',
+          statusCategory: 'done',
+          resolvedAt: new Date('2026-08-28T00:00:00.000Z'),
+        }),
+      ] as never);
+      prisma.issueStatusHistory.findMany.mockResolvedValue([
+        {
+          externalKey: 'ACT-50',
+          fromCategory: 'indeterminate',
+          toCategory: 'done',
+          transitionedAt: new Date('2026-08-10T00:00:00.000Z'),
+        },
+        {
+          externalKey: 'ACT-50',
+          fromCategory: 'done',
+          toCategory: 'indeterminate',
+          transitionedAt: new Date('2026-08-27T00:00:00.000Z'),
+        },
+        {
+          externalKey: 'ACT-50',
+          fromCategory: 'indeterminate',
+          toCategory: 'done',
+          transitionedAt: new Date('2026-08-28T00:00:00.000Z'),
+        },
+      ]);
+
+      const view = await service.commitActivity('42');
+
+      expect(prisma.issueStatusHistory.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ tenantId: 't1' }),
+        }),
+      );
+      expect(view?.carriedOverAssigned).toBe(1);
+    });
+  });
+
+  // ADR-0014 amendment 2026-12-21: while the People list has entries, only
+  // listed people count on either side; the response carries counts only.
+  describe('People list', () => {
+    beforeEach(() => {
+      identities.attributionIndex.mockResolvedValue({
+        byLogin: new Map([
+          ['alice', 'dev-alice'],
+          ['bob', 'dev-bob'],
+        ]),
+        byEmail: new Map(),
+        displayNames: new Map(),
+        excluded: new Set(),
+      } as never);
+    });
+
+    it('counts only listed people, by Jira account or bridged developer', async () => {
+      people.resolve.mockResolvedValue([
+        // Settled by Jira account; committed as dev-alice.
+        listed({
+          id: 'p-alice',
+          accountKeys: ['login:alice'],
+          developer: 'dev-alice',
+        }),
+        // Settled, but known to Jira only: can never be a committer.
+        listed({ id: 'p-carol', accountKeys: ['login:carol'] }),
+        // A gap: no settled Jira account — never counted, never zero.
+        listed({ id: 'p-zed', status: 'unmatched' }),
+        // Suppressed: counted, never named.
+        listed({
+          id: 'p-bot',
+          accountKeys: ['login:bot'],
+          developer: 'dev-bot',
+          suppressed: 'bot',
+        }),
+      ]);
+
+      const view = await service.commitActivity('42');
+
+      expect(view).toMatchObject({
+        committers: 1, // alice; bob is off the list
+        assignees: 2, // alice + carol; bob is off the list
+        population: 'people_list',
+        roster: {
+          listed: 4,
+          counted: 2,
+          gaps: 1,
+          suppressed: 1,
+          withoutGithub: 1,
+          committersOffList: 1,
+          assigneesOffList: 1,
+        },
+      });
+      // Counts only: nothing in the response names a listed person.
+      expect(JSON.stringify(view)).not.toMatch(/p-alice|Alice A|p-carol/);
+    });
+
+    it('matches an assignee through the developer it bridges to', async () => {
+      identities.jiraAssigneeIndex.mockResolvedValue({
+        byDeveloper: new Map([
+          ['dev-bob', { logins: ['bob'], names: ['Bob B'] }],
+        ]),
+      } as never);
+      people.resolve.mockResolvedValue([
+        listed({ id: 'p-bob', developer: 'dev-bob' }),
+      ]);
+
+      const view = await service.commitActivity('42');
+
+      expect(view).toMatchObject({ committers: 1, assignees: 1 });
+    });
+  });
+
   // Isolation is tested, not assumed. Every read on this service resolves its
   // tenant from the request context and passes it down; none takes one from
   // the caller, so a sprint id alone can never reach another tenant's data.
-  // All six tenant-consuming calls are asserted here, not a sample of them —
-  // Tasks 7-10 add three more methods to this same class and will follow
-  // this file's pattern, so a gap here is a gap copied four times.
   it('scopes every query by the tenant from the request context', async () => {
     tenantContext.requireTenantId.mockReturnValue('t-other');
     // Made reachable under the OTHER tenant too, so this test proves every
@@ -427,6 +708,16 @@ describe('SprintHealthDetailService.commitActivity', () => {
       async (tenantId: string, externalId: string) =>
         tenantId === 't-other' && externalId === '42' ? defaultSprint() : null,
     );
+    planning.listCarriedOverInto.mockResolvedValue([
+      {
+        externalKey: 'ACT-50',
+        type: 'subtask',
+        projectKey: 'ACT',
+        status: 'In Progress',
+        statusCategory: 'indeterminate',
+        resolvedAt: null,
+      },
+    ] as never);
 
     await service.commitActivity('42');
 
@@ -439,6 +730,11 @@ describe('SprintHealthDetailService.commitActivity', () => {
       '42',
       [],
     );
+    expect(planning.listCarriedOverInto).toHaveBeenCalledWith(
+      't-other',
+      '42',
+      expect.anything(),
+    );
     expect(correlation.prRefsByStoryId).toHaveBeenCalledWith(
       't-other',
       expect.anything(),
@@ -448,6 +744,8 @@ describe('SprintHealthDetailService.commitActivity', () => {
       expect.anything(),
     );
     expect(identities.attributionIndex).toHaveBeenCalledWith('t-other');
+    expect(identities.jiraAssigneeIndex).toHaveBeenCalledWith('t-other');
+    expect(people.resolve).toHaveBeenCalledWith('t-other');
     expect(code.branchesForCommits).toHaveBeenCalledWith(
       't-other',
       expect.anything(),
@@ -460,7 +758,12 @@ describe('SprintHealthDetailService.commitActivity', () => {
       't-other',
       expect.anything(),
     );
-    expect(prisma.prReview.findMany).toHaveBeenCalledWith(
+    expect(code.listPullRequestsOpenedIn).toHaveBeenCalledWith(
+      't-other',
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(prisma.issueStatusHistory.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ tenantId: 't-other' }),
       }),
@@ -469,10 +772,7 @@ describe('SprintHealthDetailService.commitActivity', () => {
 
   // Models the actual isolation boundary: the point read is scoped by the
   // REQUESTING tenant, so a sprint that exists — under a DIFFERENT tenant —
-  // is exactly as absent as one that doesn't exist at all. Distinct from
-  // "returns null for a sprint that does not exist" above: here the sprint
-  // is real, just not this tenant's, and the lookup must still be called
-  // with the requester's own tenant id rather than skipped or guessed.
+  // is exactly as absent as one that doesn't exist at all.
   it('returns null for a sprint id belonging to another tenant', async () => {
     tenantContext.requireTenantId.mockReturnValue('t-other');
 
@@ -484,7 +784,7 @@ describe('SprintHealthDetailService.commitActivity', () => {
     );
     expect(view).toBeNull();
     expect(code.listCommitsPage).not.toHaveBeenCalled();
-    expect(code.listPullRequestsByRefs).not.toHaveBeenCalled();
+    expect(code.listPullRequestsOpenedIn).not.toHaveBeenCalled();
   });
 });
 
@@ -623,6 +923,7 @@ describe('SprintHealthDetailService.productivity', () => {
       }),
       branchesForCommits: jest.fn().mockResolvedValue([]),
       listPullRequestsByRefs: jest.fn().mockResolvedValue(productivityPrs()),
+      listPullRequestsOpenedIn: jest.fn().mockResolvedValue([]),
     } as unknown as jest.Mocked<CodeService>;
 
     identities = {
