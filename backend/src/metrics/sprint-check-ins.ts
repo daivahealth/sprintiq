@@ -82,15 +82,14 @@ export interface CheckInWeek {
 }
 
 export interface CheckInsView extends CheckInWeek {
-  /**
-   * Sorted by `total` descending — an activity picture, not a register.
-   * People-list gap rows sort last, A–Z.
-   */
+  /** Sorted by `total` descending — an activity picture, not a register. */
   rows: CheckInRow[];
   /**
-   * Who the rows are (2026-12-17). `people_list`: everyone on Sprint Health →
-   * People, matched to Jira as the Efforts page matches them. `everyone`:
-   * everyone who moved a sub-task — only while that list is empty.
+   * Who the rows are (2026-12-17). `people_list`: the people on Sprint Health →
+   * People, matched to Jira as the Efforts page matches them, who were
+   * involved in at least one of the selected projects' sprint tickets in the
+   * sprint window (2026-12-21). `everyone`: everyone who moved a sub-task —
+   * only while that list is empty.
    */
   population: 'people_list' | 'everyone';
   /** Present for `people_list`, `null` for `everyone`. */
@@ -253,10 +252,18 @@ function keyOf(anchor: number): string {
 export interface PeopleRoster {
   /** Active entries on Sprint Health's people list. */
   listed: number;
-  /** Rows shown, gaps included. */
+  /** Rows shown. */
   shown: number;
-  /** Shown entries with no settled Jira account — no counts. */
+  /**
+   * Entries with no settled Jira account. Not shown (2026-12-21): with no
+   * account they cannot be tied to any ticket of the selected projects.
+   */
   gaps: number;
+  /**
+   * Settled entries not involved in any of the selected projects' sprint
+   * tickets in the sprint window — neither assignee nor status changer.
+   */
+  notInvolved: number;
   /** Bots, admin exclusions, live Watchlist exclusions. Counted, never named. */
   suppressed: number;
 }
@@ -269,7 +276,40 @@ export interface ListedMove extends AttributedMove {
   developer?: string;
 }
 
-const SETTLED: ReadonlySet<PersonMatchStatus> = new Set(['matched', 'pinned']);
+/** A Jira account tied to a sprint ticket: its assignee or a status changer. */
+export interface TicketInvolvement {
+  login: string | null;
+  name: string | null;
+  /** The canonical developer the account bridges to, if any. */
+  developer?: string;
+}
+
+/**
+ * The people-list entries involved in at least one of the given tickets
+ * (2026-12-21): the entry owning the account, else the entry whose developer
+ * it bridges to — the same matching `scopeToPeopleList` credits moves by.
+ * Only settled, unsuppressed entries can be involved. Returns entry ids.
+ */
+export function involvedEntryIds(
+  people: ResolvedPerson[],
+  involvement: TicketInvolvement[],
+): Set<string> {
+  const { byAccount, byDeveloper } = listMembership(people);
+  const ids = new Set<string>();
+  for (const account of involvement) {
+    const key = jiraSourceKeyOf({
+      login: account.login ?? undefined,
+      name: account.name ?? undefined,
+    });
+    const owner =
+      (key ? byAccount.get(key) : undefined) ??
+      (account.developer ? byDeveloper.get(account.developer) : undefined);
+    if (owner) {
+      ids.add(owner.id);
+    }
+  }
+  return ids;
+}
 
 /**
  * The grid scoped to Sprint Health's own people list (2026-12-17, ADR-0014
@@ -278,27 +318,32 @@ const SETTLED: ReadonlySet<PersonMatchStatus> = new Set(['matched', 'pinned']);
  *
  *  - Suppressed entries (admin exclusions, bots, live Watchlist exclusions)
  *    are counted in `roster.suppressed`, never named.
- *  - Every other entry is a row, under the name on the list. A settled entry
- *    with no moves reads 0 on the days that happened; an entry no Jira account
- *    could be settled for is a gap row — counts and total null, never zeros.
+ *  - Only entries in `involved` are rows (2026-12-21): those tied to at least
+ *    one of the selected projects' sprint tickets in the sprint window
+ *    (`involvedEntryIds`). Settled entries left out are counted in
+ *    `roster.notInvolved`.
+ *  - An entry no Jira account could be settled for cannot be tied to any
+ *    ticket, so it is never a row; it is counted in `roster.gaps`.
+ *  - A shown entry with no moves this week reads 0 on the days that happened.
  *  - A move counts for the entry owning its Jira account (`accountKeys`), or
  *    — when that account was never seen as an assignee or worklog author —
- *    the entry whose developer the move bridges to. Anyone else's moves are
- *    counted in `transitionsUncounted`, credited to no row.
- *  - Order is the grid's own: busiest first; gaps last, A–Z.
+ *    the entry whose developer the move bridges to. Moves by anyone not shown
+ *    are counted in `transitionsUncounted`, credited to no row.
+ *  - Order is the grid's own: busiest first, then A–Z.
  */
 export function scopeToPeopleList(input: {
   days: CheckInDay[];
   moves: ListedMove[];
   people: ResolvedPerson[];
+  /** Entry ids from `involvedEntryIds`. */
+  involved: ReadonlySet<string>;
 }): { rows: CheckInRow[]; roster: PeopleRoster; transitionsUncounted: number } {
-  const { byAccount, byDeveloper, suppressed } = listMembership(input.people);
-  const shown = input.people.filter((person) => !person.suppressed);
+  const { byAccount, byDeveloper, settled, gaps, suppressed } =
+    listMembership(input.people);
+  const shown = settled.filter((person) => input.involved.has(person.id));
 
   const rowKey = (person: ResolvedPerson) =>
-    SETTLED.has(person.status) && person.developer
-      ? person.developer
-      : `person:${person.id}`;
+    person.developer ? person.developer : `person:${person.id}`;
 
   const countedDays = new Set(
     input.days.filter((d) => d.counted).map((d) => d.date),
@@ -310,7 +355,9 @@ export function scopeToPeopleList(input: {
     const owner =
       (key ? byAccount.get(key) : undefined) ??
       (move.developer ? byDeveloper.get(move.developer) : undefined);
-    if (!owner) {
+    // An owner who moved one of these tickets is involved by definition; the
+    // check only keeps a row from appearing that the roster would not count.
+    if (!owner || !input.involved.has(owner.id)) {
       if (countedDays.has(istDateKey(move.transitionedAt))) {
         transitionsUncounted++;
       }
@@ -326,41 +373,26 @@ export function scopeToPeopleList(input: {
   }));
   const present = new Set(moved.map((row) => row.developer));
   const quiet: CheckInRow[] = [];
-  const gaps: CheckInRow[] = [];
   for (const person of shown) {
     const key = rowKey(person);
     if (present.has(key)) {
       continue;
     }
-    if (SETTLED.has(person.status)) {
-      quiet.push({
-        developer: key,
-        displayName: person.name,
-        status: person.status,
-        counts: input.days.map((d) => (d.counted ? 0 : null)),
-        tickets: input.days.map((d) => (d.counted ? [] : null)),
-        total: 0,
-      });
-    } else {
-      gaps.push({
-        developer: key,
-        displayName: person.name,
-        status: person.status,
-        counts: input.days.map(() => null),
-        tickets: input.days.map(() => null),
-        total: null,
-      });
-    }
+    quiet.push({
+      developer: key,
+      displayName: person.name,
+      status: person.status,
+      counts: input.days.map((d) => (d.counted ? 0 : null)),
+      tickets: input.days.map((d) => (d.counted ? [] : null)),
+      total: 0,
+    });
   }
-  const byName = (a: CheckInRow, b: CheckInRow) =>
-    a.displayName.localeCompare(b.displayName) ||
-    a.developer.localeCompare(b.developer);
-  const rows = [
-    ...[...moved, ...quiet].sort(
-      (a, b) => (b.total ?? 0) - (a.total ?? 0) || byName(a, b),
-    ),
-    ...gaps.sort(byName),
-  ];
+  const rows = [...moved, ...quiet].sort(
+    (a, b) =>
+      (b.total ?? 0) - (a.total ?? 0) ||
+      a.displayName.localeCompare(b.displayName) ||
+      a.developer.localeCompare(b.developer),
+  );
 
   return {
     rows,
@@ -368,6 +400,7 @@ export function scopeToPeopleList(input: {
       listed: input.people.length,
       shown: rows.length,
       gaps: gaps.length,
+      notInvolved: settled.length - shown.length,
       suppressed,
     },
     transitionsUncounted,

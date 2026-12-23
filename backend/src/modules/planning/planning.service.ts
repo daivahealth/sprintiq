@@ -733,13 +733,24 @@ export class PlanningService implements OnModuleInit {
   listSubtasksOf(
     tenantId: string,
     parentKeys: string[],
-  ): Promise<Pick<Story, 'externalKey' | 'type' | 'title'>[]> {
+  ): Promise<
+    Pick<
+      Story,
+      'externalKey' | 'type' | 'title' | 'assigneeLogin' | 'assigneeName'
+    >[]
+  > {
     if (parentKeys.length === 0) {
       return Promise.resolve([]);
     }
     return this.prisma.story.findMany({
       where: { tenantId, type: 'subtask', parentKey: { in: parentKeys } },
-      select: { externalKey: true, type: true, title: true },
+      select: {
+        externalKey: true,
+        type: true,
+        title: true,
+        assigneeLogin: true,
+        assigneeName: true,
+      },
     });
   }
 

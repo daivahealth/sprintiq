@@ -1,6 +1,7 @@
 import {
   buildCheckInRows,
   checkInWeek,
+  involvedEntryIds,
   ListedMove,
   monthWeekPages,
   scopeToPeopleList,
@@ -351,6 +352,8 @@ describe('scopeToPeopleList', () => {
     developer,
   });
 
+  const all = (...ids: string[]) => new Set(ids);
+
   it('credits a move to the entry owning its Jira account, under the name on the list', () => {
     const out = scopeToPeopleList({
       days,
@@ -359,6 +362,7 @@ describe('scopeToPeopleList', () => {
         move('acc-a', 'ACT-1', '2026-12-07T04:00:00Z'),
         move('acc-a', 'ACT-2', '2026-12-07T05:00:00Z'),
       ],
+      involved: all('a'),
     });
     expect(out.rows).toMatchObject([
       {
@@ -388,27 +392,36 @@ describe('scopeToPeopleList', () => {
         }),
       ],
       moves: [move('acc-other', 'ACT-1', '2026-12-07T04:00:00Z', 'dev-asha')],
+      involved: all('a'),
     });
     expect(out.rows[0]).toMatchObject({ developer: 'dev-asha', total: 1 });
   });
 
-  it('shows a settled entry with no moves as 0 on the days that happened, and a gap as null — sorted last', () => {
+  // 2026-12-21: rows are only the listed people involved in the selected
+  // projects' sprint tickets; a quiet but involved person still reads 0.
+  it('shows involved entries only — an involved one with no moves reads 0 — and counts the rest', () => {
     const out = scopeToPeopleList({
       days,
       people: [
         person({ id: 'z', name: 'Aaron', status: 'ambiguous' }),
         person({ id: 'q', name: 'Quiet', accountKeys: ['login:q'] }),
         person({ id: 'b', name: 'Busy', accountKeys: ['login:b'] }),
+        person({ id: 'o', name: 'Other Project', accountKeys: ['login:o'] }),
       ],
       moves: [move('b', 'ACT-1', '2026-12-08T04:00:00Z')],
+      involved: all('q', 'b'),
     });
     expect(out.rows.map((r) => [r.displayName, r.counts, r.total])).toEqual([
       ['Busy', [0, 1, null], 1],
       ['Quiet', [0, 0, null], 0],
-      ['Aaron', [null, null, null], null],
     ]);
-    expect(out.rows[2].tickets).toEqual([null, null, null]);
-    expect(out.roster).toEqual({ listed: 3, shown: 3, gaps: 1, suppressed: 0 });
+    expect(out.roster).toEqual({
+      listed: 4,
+      shown: 2,
+      gaps: 1,
+      notInvolved: 1,
+      suppressed: 0,
+    });
   });
 
   it('counts a suppressed entry and never names it; its moves are uncounted', () => {
@@ -423,13 +436,20 @@ describe('scopeToPeopleList', () => {
         }),
       ],
       moves: [move('w', 'ACT-1', '2026-12-07T04:00:00Z')],
+      involved: all('w'),
     });
     expect(out.rows).toEqual([]);
-    expect(out.roster).toEqual({ listed: 1, shown: 0, gaps: 0, suppressed: 1 });
+    expect(out.roster).toEqual({
+      listed: 1,
+      shown: 0,
+      gaps: 0,
+      notInvolved: 0,
+      suppressed: 1,
+    });
     expect(out.transitionsUncounted).toBe(1);
   });
 
-  it('never credits a conflicting entry, even through the developer bridge, and keeps row keys unique', () => {
+  it('never shows or credits a conflicting entry, even through the developer bridge', () => {
     const out = scopeToPeopleList({
       days,
       people: [
@@ -447,12 +467,57 @@ describe('scopeToPeopleList', () => {
         }),
       ],
       moves: [move('x', 'ACT-1', '2026-12-07T04:00:00Z', 'dev-x')],
+      involved: all('c1', 'c2'),
     });
-    expect(out.rows.map((r) => r.developer)).toEqual([
-      'person:c1',
-      'person:c2',
-    ]);
-    expect(out.rows.every((r) => r.total === null)).toBe(true);
+    expect(out.rows).toEqual([]);
+    expect(out.roster.gaps).toBe(2);
     expect(out.transitionsUncounted).toBe(1);
+  });
+});
+
+describe('involvedEntryIds', () => {
+  const person = (over: Partial<ResolvedPerson>): ResolvedPerson => ({
+    id: 'p1',
+    name: 'Person',
+    jiraAccountId: null,
+    status: 'matched',
+    accountKeys: [],
+    jiraNames: [],
+    developer: null,
+    suppressed: null,
+    suggestions: [],
+    ...over,
+  });
+  const people = [
+    person({ id: 'a', accountKeys: ['login:acc-a'] }),
+    person({ id: 'b', accountKeys: ['login:acc-b'], developer: 'dev-b' }),
+    person({ id: 'n', accountKeys: ['name:quietone'] }),
+    person({ id: 'g', status: 'unmatched', developer: 'dev-g' }),
+    person({
+      id: 's',
+      accountKeys: ['login:acc-s'],
+      suppressed: 'excluded',
+    }),
+    person({ id: 'u', accountKeys: ['login:acc-u'] }),
+  ];
+
+  it('matches by Jira account, then by the developer it bridges to', () => {
+    expect(
+      involvedEntryIds(people, [
+        { login: 'acc-a', name: 'Asha' },
+        { login: 'acc-other', name: null, developer: 'dev-b' },
+        { login: null, name: 'Quiet One' },
+      ]),
+    ).toEqual(new Set(['a', 'b', 'n']));
+  });
+
+  it('never involves a gap or a suppressed entry, nor anyone not on the list', () => {
+    expect(
+      involvedEntryIds(people, [
+        { login: 'acc-g', name: null, developer: 'dev-g' },
+        { login: 'acc-s', name: null },
+        { login: 'acc-stranger', name: 'Stranger' },
+      ]),
+    ).toEqual(new Set());
   });
 });
