@@ -3,6 +3,7 @@ import {
   prSprintKeys,
   prTiles,
   tileCommitLink,
+  tileKeyReader,
   wasOpenDuring,
 } from './sprint-commit-activity';
 import { TicketLinkSource } from './developer-tickets';
@@ -55,6 +56,24 @@ describe('prSprintKeys', () => {
     expect(prSprintKeys({ title: 'Refactor', branch: 'main' }, sprint)).toEqual(
       [],
     );
+  });
+});
+
+describe('tileKeyReader', () => {
+  it('accepts loosely written keys of the sprint’s projects only', () => {
+    const read = tileKeyReader(sprint);
+    expect(read('act-1-login')).toEqual(['ACT-1']);
+    expect(read('ACT-2_fix')).toEqual(['ACT-2']);
+    expect(read('feature/release-1-utf-8-oct-26')).toEqual([]);
+    // Another ticket of the same project still counts as "names a ticket".
+    expect(read('act-99-other')).toEqual(['ACT-99']);
+    expect(read('NHC-4 strict keys of any project')).toEqual(['NHC-4']);
+  });
+
+  it('links a PR whose branch writes the key loosely', () => {
+    expect(
+      prSprintKeys({ title: 'Login', branch: 'act-1_login' }, sprint),
+    ).toEqual(['ACT-1']);
   });
 });
 

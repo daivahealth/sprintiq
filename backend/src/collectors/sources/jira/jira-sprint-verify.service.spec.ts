@@ -18,6 +18,7 @@ function build(pages: unknown[]) {
                 id: 'c1',
                 tenantId: 't1',
                 secretRef: 'ref',
+                lastSyncAt: new Date('2026-12-20T00:00:00Z'),
                 config: { siteUrl: 'https://x.atlassian.net', email: 'a@b' },
               }
             : null,
@@ -85,7 +86,11 @@ describe('JiraSprintVerifyService', () => {
     expect(client.searchIssues.mock.calls[0][3].jql).toBe(
       'sprint = 42 AND project in (ACT) AND issuetype in (subTaskIssueTypes(), "Bug")',
     );
-    expect(snap).toMatchObject({ complete: true, requests: 2 });
+    expect(snap).toMatchObject({
+      complete: true,
+      requests: 2,
+      syncedThrough: '2026-12-20T00:00:00.000Z',
+    });
     expect(snap.issues.map((i) => i.key)).toEqual(['ACT-1', 'ACT-2']);
   });
 

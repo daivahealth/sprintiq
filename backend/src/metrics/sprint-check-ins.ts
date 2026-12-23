@@ -338,8 +338,9 @@ export function scopeToPeopleList(input: {
   /** Entry ids from `involvedEntryIds`. */
   involved: ReadonlySet<string>;
 }): { rows: CheckInRow[]; roster: PeopleRoster; transitionsUncounted: number } {
-  const { byAccount, byDeveloper, settled, gaps, suppressed } =
-    listMembership(input.people);
+  const { byAccount, byDeveloper, settled, gaps, suppressed } = listMembership(
+    input.people,
+  );
   const shown = settled.filter((person) => input.involved.has(person.id));
 
   const rowKey = (person: ResolvedPerson) =>

@@ -33,6 +33,7 @@ The only existing check against the sources is the admin "Verify against GitHub"
 
 - The tile changes alter numbers every Sprint Health viewer sees (api/README.md §12 #77). `sprint_productivity_grade` keeps its old linkage until decided separately, so the grade and the tiles no longer count the same ticket-linked work.
 - Each run states, per metric, whether it is **live** (sprint open), **reconstructed** (closed sprint, from immutable source timestamps) or **current only** (depends on a field whose history is not kept, such as the current assignee) — the last is shown without a delta and kept out of the run status.
+- The branch a commit was first seen on is SprintIQ's own observation, which GitHub does not record. The check uses it and cannot verify it independently (live test, 2026-12-23: linking by every branch that holds a commit now overstated GitHub's figure by a third).
 - Hosted data must be repaired before runs are meaningful there: the ADR-0015 steps (repo-id backfill, `--merge-aliases`, `--rekey-refs`) and `reconcile-commit-parents` (deployment README §6.7).
 - Storage, measured on PostgreSQL 16 with pglz compression: about 50 KB per typical run, 15-50 MB per tenant over two years, ceiling about 0.4 GB.
 

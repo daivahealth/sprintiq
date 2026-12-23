@@ -37,6 +37,7 @@ import {
   SprintItem,
   SprintMetric,
   commitEvidence,
+  doneBeforeWindow,
   linkGithubCommits,
   reconcileSprint,
 } from './sprint-verification.reconcile';
@@ -385,6 +386,8 @@ export class SprintVerificationService {
   /**
    * The oldest queued run whose tenant has none running — the one cross-tenant
    * read in this feature, and it selects ids only. Claimed by compare-and-set.
+   * Safe with several workers: all walk the queue in the same order, so one
+   * that loses a row to another then counts that row as running and moves on.
    */
   private async claim(): Promise<{ id: string; tenantId: string } | null> {
     const queued = await this.prisma.sprintVerificationRun.findMany({
@@ -450,17 +453,15 @@ export class SprintVerificationService {
       const sprintKeys = new Set(records.sprintKeys);
 
       // ---- SprintIQ side: who the board counts, with evidence refs --------
-      const sqCommitters = new Map<string, string>();
+      const sqCommitters = new Map<string, string[]>();
       for (const c of records.commits) {
         const a = records.attribute(c);
         const key = a.counted
           ? records.people.committerKey(a.developer!)
           : null;
-        if (key && !sqCommitters.has(key)) {
-          sqCommitters.set(key, commitEvidence(c.repoFullName, c.sha));
-        }
+        if (key) push(sqCommitters, key, commitEvidence(c.repoFullName, c.sha));
       }
-      const sqAssignees = new Map<string, string>();
+      const sqAssignees = new Map<string, string[]>();
       for (const issue of records.assignedIssues) {
         if (!issue.assigneeLogin && !issue.assigneeName) continue;
         const key = records.people.assigneeKey({
@@ -468,18 +469,19 @@ export class SprintVerificationService {
           name: issue.assigneeName,
           developer: records.bridge(issue.assigneeLogin, issue.assigneeName),
         });
-        if (key && !sqAssignees.has(key)) sqAssignees.set(key, issue.key);
+        if (key) push(sqAssignees, key, issue.key);
       }
 
       // ---- Source side, keyed the same way --------------------------------
-      const { linked } = linkGithubCommits(
+      const { linked, unclear } = linkGithubCommits(
         {
           commits: gh.commits,
           prs: gh.pullRequests,
         },
         sprintKeys,
+        records.firstSeenBranches,
       );
-      const srcCommitters = new Map<string, string>();
+      const srcCommitters = new Map<string, string[]>();
       const unmappedCommitters = new Map<string, string>();
       for (const c of linked.values()) {
         const a = records.attribute({
@@ -496,16 +498,17 @@ export class SprintVerificationService {
         const key = a.counted
           ? records.people.committerKey(a.developer!)
           : null;
-        if (key && !srcCommitters.has(key)) srcCommitters.set(key, evidence);
+        if (key) push(srcCommitters, key, evidence);
       }
-      const srcAssignees = new Map<string, string>();
+      const srcAssignees = new Map<string, string[]>();
       const unmappedAssignees = new Set<string>();
+      const countedIssues = new Set(records.assignedIssues.map((i) => i.key));
       for (const issue of jira.issues) {
         if (issue.type === 'other' || !issue.assigneeAccountId) continue;
-        const doneBefore =
-          issue.statusCategory === 'done' &&
-          (!issue.resolvedAt || new Date(issue.resolvedAt) < win.from);
-        if (doneBefore) continue;
+        // The sprint's own items count whatever their status; only an issue
+        // the tile does not hold is left out for being finished before.
+        if (!countedIssues.has(issue.key) && doneBeforeWindow(issue, win.from))
+          continue;
         const developer = records.bridge(
           issue.assigneeAccountId,
           issue.assigneeName ?? null,
@@ -517,7 +520,7 @@ export class SprintVerificationService {
           name: issue.assigneeName ?? null,
           developer,
         });
-        if (key && !srcAssignees.has(key)) srcAssignees.set(key, issue.key);
+        if (key) push(srcAssignees, key, issue.key);
       }
 
       // ---- Key-only reads: stored but not counted vs never collected ------
@@ -529,21 +532,35 @@ export class SprintVerificationService {
       const ghOnlyPrs = gh.pullRequests.filter(
         (p) => !tileRefs.has(`${p.repoFullName}#${p.number}`),
       );
-      const sqOnlyCommits = records.commits
-        .filter((c) => !ghShas.has(c.sha))
-        .slice(0, LOOKUP_CAP);
+      const commitGaps = gh.unverified.filter((u) => u.kind === 'commits');
+      const partlyRead: ReadonlySet<string> | 'all' = commitGaps.some(
+        (u) => !u.repoFullName,
+      )
+        ? 'all'
+        : new Set(commitGaps.map((u) => u.repoFullName!));
+      // Worth asking about only where the read was whole; elsewhere the commit
+      // may sit on the branch that was not read.
+      const toLookUp = records.commits.filter(
+        (c) =>
+          !ghShas.has(c.sha) &&
+          partlyRead !== 'all' &&
+          !partlyRead.has(c.repoFullName),
+      );
+      const sqOnlyCommits = toLookUp.slice(0, LOOKUP_CAP);
       const [storedCommits, storedPrs, storedIssues, lookups] =
         await Promise.all([
           this.code.findCommitsByShas(
             tenantId,
-            [...linked.keys()].filter((sha) => !tileShas.has(sha)),
+            [...linked.keys(), ...unclear.keys()].filter(
+              (sha) => !tileShas.has(sha),
+            ),
           ),
           this.storedPrs(tenantId, ghOnlyPrs),
           this.planning.findByKeys(
             tenantId,
             jira.issues.map((i) => i.key),
           ),
-          sqOnlyCommits.length > 0 && gh.unverified.length === 0
+          sqOnlyCommits.length > 0
             ? this.github.lookupCommits(
                 tenantId,
                 sqOnlyCommits.map((c) => ({
@@ -574,7 +591,17 @@ export class SprintVerificationService {
           detail: `The records behind the tiles do not add up (${authored} commits vs ${records.view.commits}, ${records.prs.length} PRs vs ${records.view.prsRaised}).`,
         });
       }
-      const commitsComplete = !gh.unverified.some((u) => u.kind === 'commits');
+      const storedComplete = !records.view.linkage.truncated;
+      if (!storedComplete) {
+        unverified.push({
+          source: 'sprintiq',
+          kind: 'commits',
+          reason: 'read_limit',
+          detail:
+            'SprintIQ holds more commits for these dates than one read returns, so the oldest were not counted.',
+        });
+      }
+      const commitsComplete = commitGaps.length === 0;
       const prsComplete = !gh.unverified.some(
         (u) => u.kind === 'pull_requests' || u.kind === 'reviews',
       );
@@ -586,6 +613,7 @@ export class SprintVerificationService {
         sprintKeys,
         sprintiq: {
           view: records.view,
+          commitsComplete: storedComplete,
           commits: records.commits.map((c) => ({
             sha: c.sha,
             repoFullName: c.repoFullName,
@@ -595,6 +623,7 @@ export class SprintVerificationService {
           prs: records.prs,
           committers: sqCommitters,
           assignees: sqAssignees,
+          firstSeenBranches: records.firstSeenBranches,
           issues: records.assignedIssues.map((i) => ({
             key: i.key,
             type: i.type,
@@ -606,9 +635,14 @@ export class SprintVerificationService {
           prs: gh.pullRequests,
           commitsComplete,
           prsComplete,
-          collectedThrough: gh.coverage.collectedThrough,
+          partlyRead,
+          syncedThrough: gh.coverage.syncedThrough,
         },
-        jira: { issues: jira.issues, complete: jira.complete },
+        jira: {
+          issues: jira.issues,
+          complete: jira.complete,
+          syncedThrough: jira.syncedThrough,
+        },
         people: {
           committers: srcCommitters,
           assignees: srcAssignees,
@@ -646,11 +680,7 @@ export class SprintVerificationService {
           itemsTruncated: result.itemsTruncated,
           unverifiedTruncated: Math.max(0, unverified.length - UNVERIFIED_CAP),
           commitLookups: lookups.length,
-          commitLookupsSkipped: Math.max(
-            0,
-            records.commits.filter((c) => !ghShas.has(c.sha)).length -
-              LOOKUP_CAP,
-          ),
+          commitLookupsSkipped: Math.max(0, toLookUp.length - LOOKUP_CAP),
           durationMs: Date.now() - started,
         },
       });
@@ -764,6 +794,12 @@ export function normalizeProjects(projects: string[]): string[] {
         .filter((p) => PROJECT_KEY.test(p)),
     ),
   ].sort();
+}
+
+function push(map: Map<string, string[]>, key: string, ref: string): void {
+  const refs = map.get(key);
+  if (refs) refs.push(ref);
+  else map.set(key, [ref]);
 }
 
 function storedItems(row: SprintVerificationRun): SprintItem[] {

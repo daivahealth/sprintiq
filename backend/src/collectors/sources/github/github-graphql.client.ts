@@ -96,8 +96,30 @@ export interface GraphqlResult<T> {
   rateLimitedUntil?: Date;
   rateLimit?: GithubRateLimit;
   failed?: boolean;
+  /**
+   * A 403 that names no rate limit: no access, or an organisation's SSO not
+   * authorised for the token. `rateLimitedUntil` is still set, so collectors
+   * back off exactly as before; the verifiers read this to report the cause.
+   */
+  forbidden?: boolean;
   /** HTTP 502/503 — the query was too complex, not wrong. Caller may retry smaller. */
   tooComplex?: boolean;
+}
+
+/** True for a 403 with none of GitHub's primary or secondary rate-limit signs. */
+async function isRefusal(res: Response): Promise<boolean> {
+  if (
+    res.headers.get('x-ratelimit-remaining') === '0' ||
+    res.headers.get('retry-after')
+  ) {
+    return false;
+  }
+  try {
+    const body = await res.text();
+    return body.length > 0 && !/rate limit|abuse/i.test(body);
+  } catch {
+    return false; // Unreadable: keep the cautious reading, a limit.
+  }
 }
 
 interface RateLimitField {
@@ -1100,10 +1122,17 @@ query CommitParents($owner: String!, $name: String!) {
       const resetAt = this.parseResetHeader(
         res.headers.get('x-ratelimit-reset'),
       );
+      const forbidden = res.status === 403 && (await isRefusal(res));
       this.logger.warn(
-        `GitHub GraphQL rate-limited until ${resetAt.toISOString()}`,
+        forbidden
+          ? 'GitHub GraphQL refused the token (403, no rate limit named)'
+          : `GitHub GraphQL rate-limited until ${resetAt.toISOString()}`,
       );
-      return { erroredPaths: new Set(), rateLimitedUntil: resetAt };
+      return {
+        erroredPaths: new Set(),
+        rateLimitedUntil: resetAt,
+        ...(forbidden ? { forbidden } : {}),
+      };
     }
     // 502/503/504 are GitHub's answers to a query it could not serve in time.
     // 504 in particular is the latency ceiling ADR-0008 predicted would become

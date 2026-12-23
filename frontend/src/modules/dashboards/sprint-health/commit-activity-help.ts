@@ -26,7 +26,7 @@ export function metricHelp(
     case 'assignees':
       return `P${ASSIGNED_MEANING.slice(1)}${who}`;
     case 'commits':
-      return 'Commits made during the sprint that belong to one of its tickets. The ticket in the branch name decides; the commit message is used only when the branch names no ticket. Merge commits are not counted. The daily average includes weekends.';
+      return 'Commits made during the sprint that belong to one of its tickets. The ticket in the branch name decides; the commit message is used only when the branch names no ticket. A key counts however it is written, such as act-123. Merge commits are not counted. The daily average includes weekends.';
     case 'prsRaised':
       return 'Pull requests opened during the sprint whose title or branch names one of its tickets. Each is counted once: open (still in progress), merged (accepted), or closed without merging (abandoned or rejected).';
     case 'prsReviewed':
@@ -39,9 +39,9 @@ export function metricHelp(
 export const STATUS_HELP: Record<RunStatus, string> = {
   queued: 'Waiting for the background worker to start it.',
   running: 'Reading Jira and GitHub now.',
-  match: 'No differences were found in what was compared. Records waiting for the next sync are listed below but don’t change this result.',
+  match: 'No differences were found in what was compared. Changes waiting for the next sync are listed below but don’t change this result.',
   discrepancies:
-    'At least one record is missing, extra or different. On an open sprint this can simply be a change made since the last sync, so check the records below.',
+    'At least one record is missing, extra or different. Changes made since the last sync are listed separately and are not counted as differences.',
   incomplete:
     'No confirmed differences, but part of Jira or GitHub could not be read or checked, so this is not a match.',
   failed: 'The run stopped before it could compare anything.',

@@ -24,8 +24,16 @@ export interface JiraSprintIssue {
   status: string;
   statusCategory: string | null;
   resolvedAt?: string;
+  /**
+   * When its status category last changed: for a done issue, when it was done.
+   * Sub-tasks here are finished without a resolution, so `resolvedAt` alone
+   * says nothing about them.
+   */
+  categoryChangedAt?: string;
   assigneeAccountId?: string;
   assigneeName?: string;
+  /** Jira's last change to it. Carrying an issue over does not move this. */
+  updatedAt?: string;
 }
 
 export type JiraUnverifiedReason =
@@ -41,6 +49,8 @@ export interface JiraSprintSnapshot {
   complete: boolean;
   unverified: { reason: JiraUnverifiedReason; detail: string }[];
   requests: number;
+  /** SprintIQ's last successful Jira sync; a later change is not an error yet. */
+  syncedThrough: string | null;
 }
 
 /** An issue as the drill-down shows it, read live and never stored. */
@@ -64,6 +74,8 @@ const SPRINT_FIELDS = [
   'status',
   'project',
   'resolutiondate',
+  'updated',
+  'statuscategorychangedate',
 ];
 const DETAIL_FIELDS = [...SPRINT_FIELDS, 'summary', 'parent'];
 /** Jira project keys: letters, digits and underscores, starting with a letter. */
@@ -103,6 +115,7 @@ export class JiraSprintVerifyService {
       complete: false,
       unverified: [],
       requests: 0,
+      syncedThrough: null,
     };
     const creds = await this.credentials(input.tenantId, input.connectionId);
     if (!creds) {
@@ -113,6 +126,7 @@ export class JiraSprintVerifyService {
       });
       return out;
     }
+    out.syncedThrough = creds.lastSyncAt?.toISOString() ?? null;
     if (!/^\d+$/.test(input.sprintExternalId)) {
       out.unverified.push({
         reason: 'jira_failed',
@@ -236,7 +250,12 @@ export class JiraSprintVerifyService {
     if (!config.siteUrl || !config.email) return undefined;
     const apiToken = await this.secrets.resolve(tenantId, connection.secretRef);
     if (!apiToken) return undefined;
-    return { siteUrl: config.siteUrl, email: config.email, apiToken };
+    return {
+      siteUrl: config.siteUrl,
+      email: config.email,
+      apiToken,
+      lastSyncAt: connection.lastSyncAt,
+    };
   }
 }
 
@@ -248,6 +267,8 @@ interface IssueFields {
   parent?: { key?: string };
   assignee?: { accountId?: string; displayName?: string } | null;
   resolutiondate?: string | null;
+  statuscategorychangedate?: string | null;
+  updated?: string;
 }
 
 /** The collector's type mapping (`TYPE_MAP`), narrowed to what the tile counts. */
@@ -268,11 +289,15 @@ export function toSprintIssue(
     status: f.status?.name ?? 'unknown',
     statusCategory: f.status?.statusCategory?.key ?? null,
     ...(f.resolutiondate ? { resolvedAt: f.resolutiondate } : {}),
+    ...(f.statuscategorychangedate
+      ? { categoryChangedAt: f.statuscategorychangedate }
+      : {}),
     ...(f.assignee?.accountId
       ? { assigneeAccountId: f.assignee.accountId }
       : {}),
     ...(f.assignee?.displayName
       ? { assigneeName: f.assignee.displayName }
       : {}),
+    ...(f.updated ? { updatedAt: f.updated } : {}),
   };
 }

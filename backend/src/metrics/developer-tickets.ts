@@ -107,7 +107,8 @@ const commitId = (repoId: string, sha: string) => commitRef(repoId, sha);
  * appears for someone whose own commit points at it. Keys are candidates
  * here; callers keep the ones Jira knows. `loose` adds lowercase and
  * underscore-suffixed keys (`extractJiraKeyCandidates`), which only a caller
- * that resolves every key to a known story may ask for.
+ * that resolves every key to a known story may ask for; `keysOf` replaces the
+ * reading altogether (Sprint Health's tiles, `tileKeyReader`).
  */
 export function ticketKeysByCommit(
   commits: {
@@ -117,12 +118,14 @@ export function ticketKeysByCommit(
     message: string;
   }[],
   links: CommitBranchLink[],
-  { loose = false }: { loose?: boolean } = {},
+  {
+    loose = false,
+    keysOf = (text: string) =>
+      loose
+        ? extractJiraKeyCandidates(text)
+        : extractJiraKeys({ text }).map((m) => m.key),
+  }: { loose?: boolean; keysOf?: (text: string) => string[] } = {},
 ): Map<string, CommitTicketKeys> {
-  const keysOf = (text: string) =>
-    loose
-      ? extractJiraKeyCandidates(text)
-      : extractJiraKeys({ text }).map((m) => m.key);
   const out = new Map<string, CommitTicketKeys>();
   for (const c of commits) {
     const credited: KeySources = new Map();
@@ -163,6 +166,28 @@ export function ticketKeysByCommit(
     }
     for (const key of later) {
       if (!keys.credited.has(key)) keys.inherited.add(key);
+    }
+  }
+  return out;
+}
+
+/** SHA → the branch each stored copy was first seen on; a tie keeps every tied branch. */
+export function firstSeenBranches(
+  links: CommitBranchLink[],
+): Map<string, string[]> {
+  const byCopy = new Map<string, CommitBranchLink[]>();
+  for (const l of links) {
+    const id = commitId(l.repoId, l.sha);
+    byCopy.set(id, [...(byCopy.get(id) ?? []), l]);
+  }
+  const out = new Map<string, string[]>();
+  for (const seen of byCopy.values()) {
+    const first = Math.min(...seen.map((l) => l.firstSeenAt.getTime()));
+    for (const l of seen) {
+      if (l.firstSeenAt.getTime() !== first) continue;
+      const into = out.get(l.sha) ?? [];
+      if (!into.includes(l.branch)) into.push(l.branch);
+      out.set(l.sha, into);
     }
   }
   return out;

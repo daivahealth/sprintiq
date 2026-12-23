@@ -1,6 +1,9 @@
 import { isLegacyRepoId } from '../common/github-repo-ref';
 import { jiraSourceKeyOf } from '../correlation/developer-identity.util';
-import { extractJiraKeys } from '../correlation/jira-key.util';
+import {
+  extractJiraKeyCandidates,
+  extractJiraKeys,
+} from '../correlation/jira-key.util';
 import { isJiraDone } from '../modules/planning/planning.service';
 import { TicketLinkSource } from './developer-tickets';
 import { ResolvedPerson, listMembership } from './sprint-health-people';
@@ -74,14 +77,35 @@ export function tileCommitLink(
   };
 }
 
+/**
+ * The ticket keys a branch, title or message names, for the tiles and the
+ * verifier alike. Besides the strict form, a loosely written key (`act-123`,
+ * `ACT-123_fix`) counts when its prefix is a project of the sprint's own
+ * tickets — so `release-1` or `utf-8` never reads as "names another ticket".
+ */
+export function tileKeyReader(
+  sprintKeys: Iterable<string>,
+): (text: string) => string[] {
+  const projects = new Set([...sprintKeys].map((k) => k.split('-')[0]));
+  return (text) => [
+    ...new Set([
+      ...extractJiraKeys({ text }).map((m) => m.key),
+      ...extractJiraKeyCandidates(text).filter((k) =>
+        projects.has(k.split('-')[0]),
+      ),
+    ]),
+  ];
+}
+
 /** Sprint ticket keys a PR's title or branch names (rule 4). */
 export function prSprintKeys(
   pr: { title: string; branch: string },
   sprintKeys: ReadonlySet<string>,
+  keysOf: (text: string) => string[] = tileKeyReader(sprintKeys),
 ): string[] {
-  return extractJiraKeys({ title: pr.title, branch: pr.branch })
-    .map((m) => m.key)
-    .filter((key) => sprintKeys.has(key));
+  return [...new Set([...keysOf(pr.title), ...keysOf(pr.branch)])].filter(
+    (key) => sprintKeys.has(key),
+  );
 }
 
 /** The PR fields the tiles read. */

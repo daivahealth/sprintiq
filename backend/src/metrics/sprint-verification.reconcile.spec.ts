@@ -2,6 +2,8 @@ import {
   METRIC_BIT,
   ReconcileSprintInput,
   SprintItem,
+  doneBeforeWindow,
+  linkGithubCommits,
   reconcileSprint,
 } from './sprint-verification.reconcile';
 
@@ -45,8 +47,10 @@ function input(
           firstReviewAt: new Date('2026-12-02T02:00:00Z'),
         },
       ],
-      committers: new Map([['p-1', `acme/api@${SHA(1)}`]]),
-      assignees: new Map([['p-1', 'ACT-1']]),
+      commitsComplete: true,
+      committers: new Map([['p-1', [`acme/api@${SHA(1)}`]]]),
+      assignees: new Map([['p-1', ['ACT-1']]]),
+      firstSeenBranches: new Map(),
       issues: [{ key: 'ACT-1', type: 'subtask', assigneeLogin: 'acc-1' }],
     },
     github: {
@@ -74,7 +78,8 @@ function input(
       ],
       commitsComplete: true,
       prsComplete: true,
-      collectedThrough: { 'acme/api': '2026-12-15T00:00:00Z' },
+      partlyRead: new Set<string>(),
+      syncedThrough: { 'acme/api': '2026-12-15T00:00:00Z' },
     },
     jira: {
       issues: [
@@ -86,10 +91,11 @@ function input(
         },
       ],
       complete: true,
+      syncedThrough: '2026-12-15T00:00:00Z',
     },
     people: {
-      committers: new Map([['p-1', `acme/api@${SHA(1)}`]]),
-      assignees: new Map([['p-1', 'ACT-1']]),
+      committers: new Map([['p-1', [`acme/api@${SHA(1)}`]]]),
+      assignees: new Map([['p-1', ['ACT-1']]]),
       unmappedCommitters: [],
       unmappedAssignees: [],
     },
@@ -114,6 +120,78 @@ function input(
 
 const codes = (items: SprintItem[]) =>
   items.map(([, code, ref]) => [code, ref]);
+
+describe('linkGithubCommits', () => {
+  const link = (
+    c: Partial<{ message: string; branches: string[]; pullRequests: string[] }>,
+    recorded?: string[],
+  ) => {
+    const r = linkGithubCommits(
+      {
+        commits: [
+          { sha: 's', message: 'work', branches: [], pullRequests: [], ...c },
+        ],
+        prs: [{ repoFullName: 'acme/api', number: '5', branch: 'ACT-1-login' }],
+      },
+      new Set(['ACT-1', 'ACT-2']),
+      new Map(recorded ? [['s', recorded]] : []),
+    );
+    return r.linked.size ? 'linked' : r.unclear.size ? 'unclear' : 'no';
+  };
+
+  it('goes by the branch SprintIQ first saw, not by every branch that holds the commit now', () => {
+    // Pushed to a release branch, then swept into a sprint ticket's branch.
+    const swept = {
+      message: 'ACT-99 fix',
+      branches: ['4.62.x', 'ACT-1-login'],
+    };
+    expect(link(swept, ['4.62.x'])).toBe('no');
+    expect(link(swept, ['ACT-1-login'])).toBe('linked');
+    // The branch it was pushed to has since been deleted.
+    expect(link({ branches: ['main'] }, ['ACT-2-x'])).toBe('linked');
+    expect(link({ message: 'ACT-1' }, ['ACT-99-x'])).toBe('no');
+  });
+
+  it('with no recorded branch, counts only what GitHub’s branches agree on', () => {
+    expect(link({ message: 'ACT-1 fix', branches: ['main'] })).toBe('linked');
+    expect(link({ branches: ['ACT-1-login'] })).toBe('linked');
+    expect(link({ pullRequests: ['acme/api#5'] })).toBe('linked');
+    // Its own message picks one of the branches it is on.
+    const both = ['ACT-1-login', 'ACT-99-x', '4.62.x'];
+    expect(link({ message: 'ACT-1 fix', branches: both })).toBe('linked');
+    expect(link({ message: 'ACT-99 fix', branches: both })).toBe('no');
+    // Nothing says which came first.
+    expect(link({ branches: both })).toBe('unclear');
+    expect(link({ branches: ['main', 'ACT-1-login'] })).toBe('unclear');
+    // Unclear between tickets that are not the sprint's: of no interest here.
+    expect(link({ branches: ['ACT-98-x', 'ACT-99-x'] })).toBe('no');
+  });
+});
+
+describe('doneBeforeWindow', () => {
+  it('reads when the issue was finished, and never guesses from a missing resolution', () => {
+    const done = { statusCategory: 'done' };
+    expect(doneBeforeWindow(done, FROM)).toBe(false);
+    expect(
+      doneBeforeWindow(
+        { ...done, categoryChangedAt: '2026-12-03T00:00:00Z' },
+        FROM,
+      ),
+    ).toBe(false);
+    expect(
+      doneBeforeWindow(
+        { ...done, categoryChangedAt: '2026-11-20T00:00:00Z' },
+        FROM,
+      ),
+    ).toBe(true);
+    expect(
+      doneBeforeWindow(
+        { statusCategory: 'new', categoryChangedAt: '2026-11-20T00:00:00Z' },
+        FROM,
+      ),
+    ).toBe(false);
+  });
+});
 
 describe('reconcileSprint', () => {
   it('reports a match when every record agrees', () => {
@@ -148,7 +226,7 @@ describe('reconcileSprint', () => {
               repoFullName: 'acme/web',
             },
           ],
-          collectedThrough: {
+          syncedThrough: {
             'acme/api': '2026-12-15T00:00:00Z',
             'acme/web': null,
           },
@@ -192,7 +270,7 @@ describe('reconcileSprint', () => {
     const partial = reconcileSprint(
       input({
         sprintiq: { commits: [...sq.commits, extra] },
-        github: { commitsComplete: false },
+        github: { commitsComplete: false, partlyRead: new Set(['acme/api']) },
         unverifiedCount: 1,
       }),
     );
@@ -212,6 +290,49 @@ describe('reconcileSprint', () => {
     );
     expect(codes(r.items)).toEqual([['link_differs', `acme/api@${SHA(1)}`]]);
     expect(r.status).toBe('incomplete');
+  });
+
+  it('flags an uncollected merge against who committed, never the commit count', () => {
+    const gh = input().github;
+    const r = reconcileSprint(
+      input({
+        github: {
+          commits: [
+            ...gh.commits,
+            { ...gh.commits[0], sha: SHA(2), parentCount: 2 },
+          ],
+        },
+      }),
+    );
+    expect(r.items).toEqual([
+      [METRIC_BIT.committers, 'not_collected', `acme/api@${SHA(2)}`],
+    ]);
+  });
+
+  it('notes a stored commit whose ticket is unclear, and lists one never collected', () => {
+    const gh = input().github;
+    const unclear = {
+      ...gh.commits[0],
+      branches: ['4.62.x', 'ACT-1-login'],
+    };
+    const r = reconcileSprint(
+      input({
+        github: {
+          commits: [
+            ...gh.commits,
+            { ...unclear, sha: SHA(2) },
+            { ...unclear, sha: SHA(3) },
+          ],
+        },
+        stored: { ...input().stored, commitShas: new Set([SHA(2)]) },
+      }),
+    );
+    expect(codes(r.items)).toEqual([['link_differs', `acme/api@${SHA(3)}`]]);
+    expect(r.summary.notes).toEqual({ commits_with_unclear_ticket: 1 });
+    // Neither inflates GitHub's figure.
+    expect(r.summary.metrics.find((m) => m.metric === 'commits')?.delta).toBe(
+      0,
+    );
   });
 
   it('flags merge status and commit time that differ', () => {
@@ -319,8 +440,8 @@ describe('reconcileSprint', () => {
       input({
         people: {
           committers: new Map([
-            ['p-1', `acme/api@${SHA(1)}`],
-            ['p-2', `acme/api@${SHA(1)}`],
+            ['p-1', [`acme/api@${SHA(1)}`]],
+            ['p-2', [`acme/api@${SHA(1)}`]],
           ]),
           assignees: new Map(),
           unmappedCommitters: [`acme/api@${SHA(1)}`],
@@ -339,6 +460,157 @@ describe('reconcileSprint', () => {
     expect(r.summary.unmapped).toEqual({ github: 1, jira: 1 });
     // Person keys never reach a stored item.
     expect(JSON.stringify(r.items)).not.toContain('p-2');
+  });
+
+  describe('changes made since the last sync', () => {
+    const stale = { 'acme/api': '2026-12-10T00:00:00Z' };
+    const late = '2026-12-14T00:00:00Z';
+
+    it('are pending, not discrepancies: commits, their author, PRs and reviews', () => {
+      const { github, sprintiq } = input();
+      const r = reconcileSprint(
+        input({
+          sprintiq: {
+            prs: [{ ...sprintiq.prs[0], state: 'open', firstReviewAt: null }],
+          },
+          github: {
+            syncedThrough: stale,
+            commits: [
+              ...github.commits,
+              { ...github.commits[0], sha: SHA(9), committedAt: late },
+            ],
+            prs: [{ ...github.prs[0], endedAt: late, firstReviewAt: late }],
+          },
+          people: {
+            committers: new Map([
+              ['p-1', [`acme/api@${SHA(1)}`]],
+              ['p-2', [`acme/api@${SHA(9)}`]],
+            ]),
+          },
+        }),
+      );
+      expect(r.items.map(([, code]) => code).sort()).toEqual([
+        'commit_pending_sync',
+        'committer_pending_sync',
+        'pr_change_pending',
+        'pr_change_pending',
+      ]);
+      expect(r.status).toBe('match');
+    });
+
+    it('are pending for a reassigned Jira issue and the person it adds', () => {
+      const r = reconcileSprint(
+        input({
+          jira: {
+            issues: [
+              {
+                ...input().jira.issues[0],
+                assigneeAccountId: 'acc-2',
+                updatedAt: '2026-12-15T09:00:00Z',
+              },
+            ],
+          },
+          people: { assignees: new Map([['p-2', ['ACT-1']]]) },
+        }),
+      );
+      expect(r.items.map(([, code]) => code).sort()).toEqual([
+        'assignee_pending_sync',
+        'assignee_pending_sync',
+        'issue_pending_sync',
+      ]);
+      expect(r.status).toBe('match');
+    });
+
+    it('do not hide an older miss', () => {
+      const { github } = input();
+      const r = reconcileSprint(
+        input({
+          github: {
+            syncedThrough: stale,
+            commits: [...github.commits, { ...github.commits[0], sha: SHA(9) }],
+          },
+        }),
+      );
+      expect(codes(r.items)).toEqual([['not_collected', `acme/api@${SHA(9)}`]]);
+    });
+  });
+
+  it('calls a person uncheckable when every commit that counts them is', () => {
+    const r = reconcileSprint(
+      input({
+        github: { commits: [] },
+        people: { committers: new Map() },
+        stored: { commitLookups: new Map([[SHA(1), 'found']]) },
+      }),
+    );
+    expect(r.items.map(([, code]) => code).sort()).toEqual([
+      'committer_unverifiable',
+      'not_on_live_branch',
+    ]);
+    expect(r.status).toBe('incomplete');
+  });
+
+  it('says a PR’s repository is no longer collected rather than "not on GitHub"', () => {
+    const { sprintiq } = input();
+    const r = reconcileSprint(
+      input({
+        sprintiq: {
+          prs: [
+            ...sprintiq.prs,
+            { ...sprintiq.prs[0], repoFullName: 'acme/retired' },
+          ],
+        },
+      }),
+    );
+    expect(codes(r.items)).toEqual([
+      ['pr_repo_not_collected', 'acme/retired#5'],
+    ]);
+  });
+
+  it('blames nothing on a stored-commit read that hit its limit', () => {
+    const { github } = input();
+    const r = reconcileSprint(
+      input({
+        sprintiq: { commitsComplete: false },
+        github: {
+          commits: [
+            ...github.commits,
+            {
+              ...github.commits[0],
+              sha: SHA(7),
+              message: 'ACT-2 fix',
+              branches: ['main'],
+            },
+          ],
+        },
+        stored: { commitShas: new Set([SHA(7)]) },
+        unverifiedCount: 1,
+      }),
+    );
+    expect(codes(r.items)).toEqual([
+      ['commit_unverifiable', `acme/api@${SHA(7)}`],
+    ]);
+    expect(r.status).toBe('incomplete');
+    const commits = r.summary.metrics.find((m) => m.metric === 'commits');
+    expect(commits?.complete).toBe(false);
+  });
+
+  it('still judges repositories that were fully read when another was not', () => {
+    const r = reconcileSprint(
+      input({
+        github: {
+          commits: [],
+          commitsComplete: false,
+          partlyRead: new Set(['acme/web']),
+        },
+        stored: { commitLookups: new Map([[SHA(1), 'not_found']]) },
+        unverifiedCount: 1,
+      }),
+    );
+    expect(codes(r.items)).toContainEqual([
+      'not_on_github',
+      `acme/api@${SHA(1)}`,
+    ]);
   });
 
   it('caps the stored items, most actionable first, and counts the rest', () => {

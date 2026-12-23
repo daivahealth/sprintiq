@@ -23,6 +23,7 @@ import { distinctCommitsBySha } from './commit-dedupe';
 import {
   TicketLinkSource,
   candidateTicketKeys,
+  firstSeenBranches,
   ticketKeysByCommit,
 } from './developer-tickets';
 import {
@@ -38,6 +39,7 @@ import {
   prTiles,
   scopeActivityToPeople,
   tileCommitLink,
+  tileKeyReader,
   wasOpenDuring,
 } from './sprint-commit-activity';
 import { isMergeCommit, partitionMerges } from './merge-commits';
@@ -109,6 +111,8 @@ export interface CommitActivityRecords {
   sprintKeys: string[];
   /** Commits the tiles count, merges included, one per SHA. */
   commits: Commit[];
+  /** SHA → the branch each commit of the window was first seen on (several when tied or copied). */
+  firstSeenBranches: ReadonlyMap<string, string[]>;
   /** PRs the tiles count, one per GitHub PR. */
   prs: PullRequest[];
   /** Sub-tasks and Bugs behind "assigned", carried-over ones marked. */
@@ -141,6 +145,8 @@ interface LinkedWork {
   commits: Commit[];
   /** Commits linked under the tiles' rule (branch first, else message), merges included. */
   tileCommits: Commit[];
+  /** SHA → first-seen branches, for every commit read in the window. */
+  firstSeenBranches: ReadonlyMap<string, string[]>;
   /**
    * Every PR opened inside the window whose title or branch names a sprint
    * ticket, in any state, one row per GitHub PR — the tiles' "PRs raised".
@@ -674,6 +680,7 @@ export class SprintHealthDetailService {
       window: win,
       sprintKeys: items.map((item) => item.externalKey),
       commits: tileCommits,
+      firstSeenBranches: work.firstSeenBranches,
       prs: tilePrs,
       assignedIssues: assignedIssues.map((item) => ({
         key: item.externalKey,
@@ -1809,17 +1816,14 @@ export class SprintHealthDetailService {
     // tickets the commit was never for (developer-tickets.ts).
     const links = await this.code.branchesForCommits(tenantId, page.commits);
     const keysById = ticketKeysByCommit(page.commits, links);
-    const keysBySha = new Map<string, Map<string, Set<string>>>();
-    for (const c of page.commits) {
-      const merged = keysBySha.get(c.sha) ?? new Map<string, Set<string>>();
-      for (const [key, sources] of keysById.get(commitRef(c.repoId, c.sha))
-        ?.credited ?? []) {
-        const into = merged.get(key) ?? new Set<string>();
-        for (const s of sources) into.add(s);
-        merged.set(key, into);
-      }
-      keysBySha.set(c.sha, merged);
-    }
+    const keysBySha = keysAcrossCopies(page.commits, keysById);
+    // The tiles also accept loosely written keys (`act-123`); the grade and
+    // the work breakdown keep the strict reading they were decided on.
+    const readTileKeys = tileKeyReader(sprintKeys);
+    const tileKeysBySha = keysAcrossCopies(
+      page.commits,
+      ticketKeysByCommit(page.commits, links, { keysOf: readTileKeys }),
+    );
 
     // Keys outside the sprint are resolved only to tell "another ticket of
     // this project" apart from "a key Jira does not know" (`UTF-8`, a typo).
@@ -1859,7 +1863,7 @@ export class SprintHealthDetailService {
     for (const commit of commits) {
       const keys = keysBySha.get(commit.sha) ?? new Map<string, Set<string>>();
       const tile = tileCommitLink(
-        keys as Map<string, Set<TicketLinkSource>>,
+        tileKeysBySha.get(commit.sha) ?? new Map(),
         sprintKeys,
       );
       if (tile.hits.length > 0) {
@@ -1904,7 +1908,9 @@ export class SprintHealthDetailService {
     // "PRs raised": linked by title or branch, any state — read straight from
     // the PR rows, so un-rekeyed correlation edges cannot hide them.
     const tile = distinctPullRequests(
-      openedInWindow.filter((pr) => prSprintKeys(pr, sprintKeys).length > 0),
+      openedInWindow.filter(
+        (pr) => prSprintKeys(pr, sprintKeys, readTileKeys).length > 0,
+      ),
     );
     const reviews =
       allPrs.length > 0
@@ -1923,6 +1929,7 @@ export class SprintHealthDetailService {
     return {
       commits: linked,
       tileCommits: tileLinked,
+      firstSeenBranches: firstSeenBranches(links),
       tilePrs: tile.prs,
       prCopiesCollapsed: tile.collapsed,
       prs: allPrs.filter(
@@ -2077,6 +2084,28 @@ function minDate(a: Date, b: Date): Date {
 
 function addDays(date: Date, days: number): Date {
   return new Date(date.getTime() + days * 86_400_000);
+}
+
+/** Each SHA's credited keys, merged across every stored copy of the commit. */
+function keysAcrossCopies(
+  commits: { repoId: string; sha: string }[],
+  keysById: ReadonlyMap<
+    string,
+    { credited: ReadonlyMap<string, ReadonlySet<TicketLinkSource>> }
+  >,
+): Map<string, Map<string, Set<TicketLinkSource>>> {
+  const bySha = new Map<string, Map<string, Set<TicketLinkSource>>>();
+  for (const c of commits) {
+    const merged = bySha.get(c.sha) ?? new Map<string, Set<TicketLinkSource>>();
+    for (const [key, sources] of keysById.get(commitRef(c.repoId, c.sha))
+      ?.credited ?? []) {
+      const into = merged.get(key) ?? new Set<TicketLinkSource>();
+      for (const s of sources) into.add(s);
+      merged.set(key, into);
+    }
+    bySha.set(c.sha, merged);
+  }
+  return bySha;
 }
 
 function round1(value: number): number {

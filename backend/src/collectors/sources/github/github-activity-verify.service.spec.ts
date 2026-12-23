@@ -716,6 +716,159 @@ describe('GithubActivityVerifyService.verifySprint', () => {
     expect(snap.unverified).toEqual([]);
   });
 
+  it('repeats a call dropped in transit once, and reads the whole message', async () => {
+    let calls = 0;
+    const { service } = build({
+      Tips: tips,
+      SprintPulls: () =>
+        ok({
+          search: {
+            issueCount: 0,
+            pageInfo: { hasNextPage: false },
+            nodes: [],
+          },
+        }),
+      Histories: () => {
+        calls += 1;
+        return calls === 1
+          ? { erroredPaths: new Set(), failed: true }
+          : ok({
+              repository: {
+                h0: {
+                  target: {
+                    history: {
+                      pageInfo: { hasNextPage: false },
+                      nodes: [
+                        {
+                          ...commitNode('a1', '2026-10-05T00:00:00Z', 'dev'),
+                          message: 'Fix login\n\nACT-2',
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            });
+      },
+    });
+    const snap = await service.verifySprint({
+      tenantId: 't1',
+      from: FROM,
+      to: TO,
+    });
+    expect(calls).toBe(2);
+    expect(snap.unverified).toEqual([]);
+    expect(snap.commits[0].message).toBe('Fix login\n\nACT-2');
+  });
+
+  it('waits out a short throttle and carries on, instead of giving up', async () => {
+    let calls = 0;
+    const { service } = build({
+      Tips: () => {
+        calls += 1;
+        return calls === 1
+          ? { erroredPaths: new Set(), rateLimitedUntil: new Date() }
+          : ok({ repository: { refs: { pageInfo: {}, nodes: [] } } });
+      },
+      SprintPulls: () =>
+        ok({
+          search: {
+            issueCount: 0,
+            pageInfo: { hasNextPage: false },
+            nodes: [],
+          },
+        }),
+    });
+    const snap = await service.verifySprint({
+      tenantId: 't1',
+      from: FROM,
+      to: TO,
+    });
+    expect(calls).toBe(2);
+    expect(snap.unverified).toEqual([]);
+  });
+
+  it('skips a PR’s commit list only when its head was read on its own branch', async () => {
+    const asked: unknown[] = [];
+    const { service } = build({
+      Tips: tips,
+      Histories: () =>
+        ok({
+          repository: {
+            h0: {
+              target: {
+                history: {
+                  pageInfo: { hasNextPage: false },
+                  nodes: [commitNode('a1', '2026-10-05T00:00:00Z', 'dev')],
+                },
+              },
+            },
+          },
+        }),
+      SprintPulls: () =>
+        ok({
+          search: {
+            issueCount: 2,
+            pageInfo: { hasNextPage: false },
+            nodes: [
+              {
+                ...pull(1, '2026-10-02T00:00:00Z'),
+                headRefName: 'ACT-1-login',
+                headRefOid: 'a1',
+              },
+              // Same head commit, but on a branch that was not read.
+              { ...pull(2, '2026-10-02T00:00:00Z'), headRefOid: 'a1' },
+            ],
+          },
+        }),
+      PullCommits: (vars, query) => {
+        asked.push(vars.n0, vars.n1);
+        expect(query).not.toContain('additions');
+        return ok({ repository: { p0: { commits: { nodes: [] } } } });
+      },
+    });
+    await service.verifySprint({ tenantId: 't1', from: FROM, to: TO });
+    expect(asked).toEqual([2, undefined]);
+  });
+
+  it('reports a refused token as forbidden and keeps reading elsewhere', async () => {
+    const { service } = build({
+      Tips: () => ({
+        erroredPaths: new Set(),
+        rateLimitedUntil: new Date(),
+        forbidden: true,
+      }),
+      SprintPulls: () =>
+        ok({
+          search: {
+            issueCount: 0,
+            pageInfo: { hasNextPage: false },
+            nodes: [],
+          },
+        }),
+    });
+    const snap = await service.verifySprint({
+      tenantId: 't1',
+      from: FROM,
+      to: TO,
+    });
+    expect(snap.unverified.length).toBeGreaterThan(0);
+    expect(new Set(snap.unverified.map((u) => u.reason))).toEqual(
+      new Set(['forbidden']),
+    );
+  });
+
+  it('names its own time setting when it runs out of time', async () => {
+    const { service } = build({ Tips: tips });
+    const snap = await service.verifySprint({
+      tenantId: 't1',
+      from: FROM,
+      to: TO,
+      deadline: Date.now() - 1,
+    });
+    expect(snap.unverified[0].detail).toContain('SPRINT_VERIFY_TIME_BUDGET_MS');
+  });
+
   it('reports a search it could not complete instead of an empty answer', async () => {
     const { service } = build({
       Tips: () => ok({ repository: { refs: { pageInfo: {}, nodes: [] } } }),

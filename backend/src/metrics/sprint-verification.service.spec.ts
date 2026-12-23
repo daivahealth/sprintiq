@@ -326,6 +326,7 @@ describe('SprintVerificationService', () => {
         prsRaised: 0,
         prsReviewed: 0,
         avgHoursToFirstReview: null,
+        linkage: { truncated: false },
       },
       sprint: { connectionId: 'c1', endAt: new Date('2027-01-01') },
       window: {
@@ -334,6 +335,7 @@ describe('SprintVerificationService', () => {
       },
       sprintKeys: ['ACT-1'],
       commits: [commit],
+      firstSeenBranches: new Map(),
       prs: [],
       assignedIssues: [
         {
@@ -364,7 +366,7 @@ describe('SprintVerificationService', () => {
       ],
       pullRequests: [],
       unverified: [],
-      coverage: { collectedThrough: { 'acme/api': '2026-12-21T00:00:00Z' } },
+      coverage: { syncedThrough: { 'acme/api': '2026-12-21T00:00:00Z' } },
     });
     jira.readSprint.mockResolvedValue({
       issues: [
@@ -372,8 +374,9 @@ describe('SprintVerificationService', () => {
           key: 'ACT-1',
           type: 'subtask',
           projectKey: 'ACT',
-          status: 'In Progress',
-          statusCategory: 'indeterminate',
+          // Finished, as sub-tasks usually are here, with no resolution date.
+          status: 'Done',
+          statusCategory: 'done',
           assigneeAccountId: 'acc-1',
           assigneeName: 'Alice Person',
         },
@@ -381,6 +384,7 @@ describe('SprintVerificationService', () => {
       complete: true,
       unverified: [],
       requests: 1,
+      syncedThrough: '2026-12-21T00:00:00Z',
     });
 
     await service.execute(RUN, 't1');

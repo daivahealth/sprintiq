@@ -189,7 +189,7 @@ Execution also respects the existing `GITHUB_BACKFILL_RATE_RESERVE` ([api/README
 | `SPRINT_VERIFY_JIRA_MAX_REQUESTS` | `200` | positive integer | Jira search pages one run may request. The Jira side also stops at its first 429. |
 | `SPRINT_VERIFY_RETENTION_DAYS` | `730` | positive integer (days) | Runs older than this are deleted by the daily purge (03:00, worker only), audited per tenant. |
 
-Runs are claimed by a worker-only cron every minute, one at a time and never two for one tenant; the GitHub side keeps `GITHUB_BACKFILL_RATE_RESERVE` for scheduled collection. **Migration:** `20261221100000_sprint_verification_run` adds one table and nothing else; apply it by hand on the host as usual (`npx prisma migrate deploy`), before the new build starts.
+Runs are claimed by a worker-only cron every minute, one at a time and never two for one tenant; the GitHub side keeps `GITHUB_BACKFILL_RATE_RESERVE` for scheduled collection, and waits out a throttle of up to two minutes. A run shares the collectors' hourly GitHub quota, so several runs in one hour can end Incomplete with `budget_reserved`; run it again after the reset the page names. **Migration:** `20261221100000_sprint_verification_run` adds one table and nothing else; apply it by hand on the host as usual (`npx prisma migrate deploy`), before the new build starts.
 
 ### 5.3 Developer activity verification (`GITHUB_VERIFY_*`, [DASHBOARDS.md §4.4.3](../features/DASHBOARDS.md))
 
