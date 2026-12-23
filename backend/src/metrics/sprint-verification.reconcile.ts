@@ -109,7 +109,7 @@ export interface SprintSummaryRow {
   metric: SprintMetric;
   sprintiq: number | null;
   source: number | null;
-  /** source − sprintiq; null when either side is unknown or the basis is current_only. */
+  /** source − sprintiq; null when either side is unknown or only partly read, or the basis is current_only. */
   delta: number | null;
   complete: boolean;
   basis: MetricBasis;
@@ -579,7 +579,10 @@ export function reconcileSprint(
     sprintiq,
     source,
     delta:
-      sprintiq === null || source === null || basis === 'current_only'
+      sprintiq === null ||
+      source === null ||
+      !complete ||
+      basis === 'current_only'
         ? null
         : Math.round((source - sprintiq) * 10) / 10,
     complete,
@@ -704,7 +707,8 @@ export const commitEvidence = (repoFullName: string, sha: string) =>
  * other tickets' work. The first-seen branch therefore comes from SprintIQ's
  * own record whenever it has one. Without one, GitHub's branches (and the
  * heads of the PRs that carry the commit) decide only when they agree:
- *  - none names a ticket → the message decides;
+ *  - none names a ticket, or the commit is a merge whose message names one
+ *    (the branch it merged, usually deleted since) → the message decides;
  *  - the message names one of the tickets they name → that ticket;
  *  - every one of them names the same ticket → that ticket;
  *  - otherwise `unclear`: not counted, and not called an error.
@@ -715,6 +719,7 @@ export function linkGithubCommits<
     message: string;
     branches: string[];
     pullRequests: string[];
+    parentCount: number;
   },
 >(
   github: {
@@ -743,6 +748,8 @@ export function linkGithubCommits<
     let branch: string[] | undefined;
     if (recorded.length > 0) {
       branch = recorded.flatMap(keysOf);
+    } else if (c.parentCount > 1 && message.length > 0) {
+      branch = [];
     } else {
       const now = new Set([
         ...c.branches,

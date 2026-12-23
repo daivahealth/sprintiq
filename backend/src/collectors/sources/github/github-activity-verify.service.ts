@@ -314,11 +314,17 @@ const SPRINT_COMMIT_FIELDS = `
   message
   committedDate
   authoredDate
+  parents(first: 10) { totalCount nodes { oid } }
+  author { name email user { login } }`;
+const COMMIT_FIELDS = `
+  oid
+  message
+  committedDate
+  authoredDate
+  additions
+  deletions
   parents { totalCount }
   author { name email user { login } }`;
-const COMMIT_FIELDS = `${SPRINT_COMMIT_FIELDS}
-  additions
-  deletions`;
 
 interface CommitNode {
   oid?: string;
@@ -327,7 +333,7 @@ interface CommitNode {
   authoredDate?: string;
   additions?: number;
   deletions?: number;
-  parents?: { totalCount?: number };
+  parents?: { totalCount?: number; nodes?: ({ oid?: string } | null)[] };
   author?: {
     name?: string | null;
     email?: string | null;
@@ -336,6 +342,7 @@ interface CommitNode {
 }
 
 interface HistoryConnection {
+  totalCount?: number;
   pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
   nodes?: (CommitNode | null)[];
 }
@@ -382,11 +389,48 @@ interface HistorySlot {
   author?: AuthorFilter;
   cursor?: string;
   pages: number;
+  /** Commits this branch's own pages returned (sprint reads only). */
+  seen?: string[];
+}
+
+/**
+ * The commits of one repository read so far in one window, with their parents.
+ * Branches share most of their history, so a branch whose first page leads
+ * into commits already read need not be paged to the end: once the commits
+ * reachable from what it returned number exactly GitHub's own count for the
+ * branch, they are the whole of it.
+ */
+class HistoryGraph {
+  private readonly nodes = new Map<string, CommitNode>();
+
+  add(node: CommitNode) {
+    if (node.oid) this.nodes.set(node.oid, node);
+  }
+
+  /** Every commit reachable from `oids` through commits already read. */
+  reachable(oids: string[]): CommitNode[] {
+    const seen = new Set<string>();
+    const out: CommitNode[] = [];
+    const stack = [...oids];
+    while (stack.length > 0) {
+      const oid = stack.pop()!;
+      const node = this.nodes.get(oid);
+      if (!node || seen.has(oid)) continue;
+      seen.add(oid);
+      out.push(node);
+      for (const parent of node.parents?.nodes ?? []) {
+        if (parent?.oid) stack.push(parent.oid);
+      }
+    }
+    return out;
+  }
 }
 
 /** Shared stop state for one verification run: rate budget and wall clock. */
 class RunState {
   halted?: { reason: UnverifiedReason; detail: string };
+  /** GitHub requests this run sent: its share of a quota others also spend. */
+  requests = 0;
   rateLimitRemaining?: number;
   /** While GitHub throttles one worker, every worker waits: asking on extends it. */
   private resumeAt = 0;
@@ -479,6 +523,7 @@ export class GithubActivityVerifyService {
   ): Promise<GraphqlResult<T>> {
     for (;;) {
       await state?.waitForResume();
+      if (state) state.requests += 1;
       let res = await this.gql.query<T>(token, query, variables);
       if (res.failed && !res.data) {
         res = await this.gql.query<T>(token, query, variables);
@@ -1104,7 +1149,7 @@ query Lookup($owner: String!, $name: String!, ${chunk.map((_, j) => `$o${j}: Git
     this.logger.log(
       `sprint verify tenant=${input.tenantId} repos=${scanned.length}/${repos.size} branches=${branchesScanned} ` +
         `commits=${snapshot.commits.length} prs=${snapshot.pullRequests.length} unverified=${unverified.length} ` +
-        `pullsMs=${pullsReadMs} durationMs=${snapshot.coverage.durationMs}`,
+        `requests=${state.requests} pullsMs=${pullsReadMs} durationMs=${snapshot.coverage.durationMs}`,
     );
     return snapshot;
   }
@@ -1592,6 +1637,7 @@ query Tips($owner: String!, $name: String!, $after: String) {
   ): Promise<void> {
     const [owner, name] = repoFullName.split('/');
     const queue = [...initial];
+    const graph = new HistoryGraph();
     const pageOf = (slot: HistorySlot) =>
       slot.author ? HISTORY_PAGE : SPRINT_HISTORY_PAGE;
     let batch = HISTORY_BATCH;
@@ -1647,7 +1693,7 @@ query Histories($owner: String!, $name: String!, $since: GitTimestamp!, $until: 
     ${chunk
       .map(
         (slot, i) =>
-          `h${i}: ref(qualifiedName: $q${i}) { target { ... on Commit { history(first: ${pageOf(slot)}, since: $since, until: $until, ${slot.author ? `author: $a${i}, ` : ''}after: $c${i}) { pageInfo { hasNextPage endCursor } nodes { ${slot.author ? COMMIT_FIELDS : SPRINT_COMMIT_FIELDS} } } } } }`,
+          `h${i}: ref(qualifiedName: $q${i}) { target { ... on Commit { history(first: ${pageOf(slot)}, since: $since, until: $until, ${slot.author ? `author: $a${i}, ` : ''}after: $c${i}) { ${slot.author ? '' : 'totalCount '}pageInfo { hasNextPage endCursor } nodes { ${slot.author ? COMMIT_FIELDS : SPRINT_COMMIT_FIELDS} } } } } }`,
       )
       .join('\n    ')}
   }
@@ -1701,19 +1747,35 @@ query Histories($owner: String!, $name: String!, $since: GitTimestamp!, $until: 
         // Deleted between listing and reading: nothing left to verify on it.
         const history = ref?.target?.history;
         if (!history) return;
+        const seen = slot.seen ?? [];
         for (const node of history.nodes ?? []) {
-          if (node) onCommit(node, slot.branch);
+          if (!node) continue;
+          onCommit(node, slot.branch);
+          if (slot.author) continue;
+          graph.add(node);
+          if (node.oid) seen.push(node.oid);
         }
         if (history.pageInfo?.hasNextPage) {
+          if (!slot.author && history.totalCount !== undefined) {
+            const known = graph.reachable(seen);
+            if (known.length === history.totalCount) {
+              for (const node of known) onCommit(node, slot.branch);
+              return;
+            }
+          }
           if (
             slot.pages + 1 <
             (slot.author ? HISTORY_MAX_PAGES : SPRINT_HISTORY_MAX_PAGES)
           ) {
-            queue.push({
+            const next = {
               ...slot,
+              seen,
               cursor: history.pageInfo.endCursor ?? undefined,
               pages: slot.pages + 1,
-            });
+            };
+            // Finish the shared history first, so later branches can lean on it.
+            if (slot.author) queue.push(next);
+            else queue.unshift(next);
           } else {
             dropBranch(
               slot,

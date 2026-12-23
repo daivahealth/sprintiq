@@ -761,6 +761,75 @@ describe('GithubActivityVerifyService.verifySprint', () => {
     expect(snap.commits[0].message).toBe('Fix login\n\nACT-2');
   });
 
+  it('stops paging a branch once shared history accounts for all of it', async () => {
+    const commit = (oid: string, parents: string[]) => ({
+      ...commitNode(oid, '2026-10-05T00:00:00Z', 'dev'),
+      parents: {
+        totalCount: parents.length,
+        nodes: parents.map((p) => ({ oid: p })),
+      },
+    });
+    const asked: string[] = [];
+    const page = (nodes: unknown[], totalCount: number, more: boolean) => ({
+      target: {
+        history: {
+          totalCount,
+          pageInfo: { hasNextPage: more, endCursor: 'next' },
+          nodes,
+        },
+      },
+    });
+    const run = async (sideTotal: number) => {
+      asked.length = 0;
+      const { service } = build({
+        Tips: () =>
+          ok({
+            repository: {
+              refs: {
+                pageInfo: { hasNextPage: false },
+                nodes: ['main', 'side'].map((name) => ({ name, target: {} })),
+              },
+            },
+          }),
+        SprintPulls: () =>
+          ok({ search: { issueCount: 0, pageInfo: {}, nodes: [] } }),
+        Histories: (vars) => {
+          const out: Record<string, unknown> = {};
+          for (let i = 0; vars[`q${i}`]; i++) {
+            const name = String(vars[`q${i}`]).replace('refs/heads/', '');
+            const second = Boolean(vars[`c${i}`]);
+            asked.push(`${name}${second ? ':2' : ''}`);
+            out[`h${i}`] =
+              name === 'main'
+                ? page([commit('m2', ['m1']), commit('m1', ['old'])], 2, false)
+                : second
+                  ? page([commit('x', [])], sideTotal, false)
+                  : page([commit('s1', ['m2'])], sideTotal, true);
+          }
+          return ok({ repository: out });
+        },
+      });
+      const snap = await service.verifySprint({
+        tenantId: 't1',
+        from: FROM,
+        to: TO,
+      });
+      return Object.fromEntries(
+        snap.commits.map((c) => [c.sha, [...c.branches].sort()]),
+      );
+    };
+    // s1 + m2 + m1 is everything GitHub counts on `side`.
+    expect(await run(3)).toEqual({
+      s1: ['side'],
+      m2: ['main', 'side'],
+      m1: ['main', 'side'],
+    });
+    expect(asked).toEqual(['main', 'side']);
+    // One commit unaccounted for: the branch is read on.
+    expect((await run(4)).x).toEqual(['side']);
+    expect(asked).toContain('side:2');
+  });
+
   it('waits out a short throttle and carries on, instead of giving up', async () => {
     let calls = 0;
     const { service } = build({

@@ -123,13 +123,25 @@ const codes = (items: SprintItem[]) =>
 
 describe('linkGithubCommits', () => {
   const link = (
-    c: Partial<{ message: string; branches: string[]; pullRequests: string[] }>,
+    c: Partial<{
+      message: string;
+      branches: string[];
+      pullRequests: string[];
+      parentCount: number;
+    }>,
     recorded?: string[],
   ) => {
     const r = linkGithubCommits(
       {
         commits: [
-          { sha: 's', message: 'work', branches: [], pullRequests: [], ...c },
+          {
+            sha: 's',
+            message: 'work',
+            branches: [],
+            pullRequests: [],
+            parentCount: 1,
+            ...c,
+          },
         ],
         prs: [{ repoFullName: 'acme/api', number: '5', branch: 'ACT-1-login' }],
       },
@@ -160,6 +172,13 @@ describe('linkGithubCommits', () => {
     const both = ['ACT-1-login', 'ACT-99-x', '4.62.x'];
     expect(link({ message: 'ACT-1 fix', branches: both })).toBe('linked');
     expect(link({ message: 'ACT-99 fix', branches: both })).toBe('no');
+    // A merge's message names the branch it merged, deleted since.
+    const merged = {
+      message: 'Merge pull request #1 from acme/ACT-2-x',
+      branches: ['4.62.x', 'ACT-99-x'],
+    };
+    expect(link({ ...merged, parentCount: 2 })).toBe('linked');
+    expect(link(merged)).toBe('unclear');
     // Nothing says which came first.
     expect(link({ branches: both })).toBe('unclear');
     expect(link({ branches: ['main', 'ACT-1-login'] })).toBe('unclear');
@@ -279,6 +298,10 @@ describe('reconcileSprint', () => {
       `acme/api@${SHA(9)}`,
     ]);
     expect(partial.status).toBe('incomplete');
+    // A difference against a part of GitHub would read as missing work.
+    expect(
+      partial.summary.metrics.find((m) => m.metric === 'commits'),
+    ).toMatchObject({ complete: false, delta: null });
   });
 
   it('treats a commit GitHub links through another branch as unverifiable, not an error', () => {
