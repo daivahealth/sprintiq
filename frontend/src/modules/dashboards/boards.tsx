@@ -299,10 +299,10 @@ export function SprintHealthBoard() {
               ~4,000px down. The component and the API field are kept so it
               can be brought back — DASHBOARDS.md §4.1.4. */}
 
-          {/* commitActivity/productivity/qualityCheck can each independently
+          {/* commitActivity/qualityCheck can each independently
               come back null — the backend returns null from those service
               methods when a sprint can't be resolved for that metric, and the
-              route composes all three with Promise.all. A null here degrades
+              route composes them with Promise.all. A null here degrades
               to a quiet note rather than a crash that takes the rest of the
               board with it. */}
           {d.commitActivity ? (
@@ -318,14 +318,12 @@ export function SprintHealthBoard() {
             projects={scope.projects}
           />
 
-          {d.productivity ? (
-            <ProductivityPanel
-              data={d.productivity}
-              resetKey={`${d.sprint.externalId}|${scope.projects.join(',')}`}
-            />
-          ) : (
-            <PanelUnavailable label="Productivity" />
-          )}
+          {/* Own query too: its table is admin-only and each view is audited,
+              so it can't ride on the board's shared response. */}
+          <ProductivityPanel
+            sprint={d.sprint.externalId}
+            projects={scope.projects}
+          />
 
           {d.qualityCheck ? (
             <QualityCheckPanel data={d.qualityCheck} />

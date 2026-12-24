@@ -1,6 +1,7 @@
 import type { CommitActivityView, SprintCommitLinkage } from '../useInsights';
 import { Tip } from './metal';
 import { SectionTitle, Tile as Stat } from './parts';
+import { prStateHint } from './pr-state-hint';
 
 /**
  * Sprint Health §Commit activity — five tiles over the sprint's own window
@@ -35,7 +36,7 @@ export function CommitActivityTiles({ data }: { data: CommitActivityView }) {
             .join(' · ') || undefined}
         />
         <Stat label="PRs raised" value={data.prsRaised}
-          hint={`${data.prsOpen} open, ${data.prsMerged} merged`} />
+          hint={prStateHint(data)} />
         <Stat label="PRs reviewed" value={data.prsReviewed}
           hint={data.reviewedPct === null ? undefined : `${data.reviewedPct}% of raised PRs`} />
         <Stat

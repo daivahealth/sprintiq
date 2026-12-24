@@ -1,9 +1,15 @@
 import { Badge, TableBodyRow, TableHeadRow } from '../../../components/ui';
 import { cn } from '../../../lib/utils';
-import type { ProductivityGrade, ProductivityView } from '../useInsights';
+import {
+  useSprintProductivity,
+  type ProductivityGrade,
+  type ProductivityRow,
+} from '../useInsights';
+import { ErrorCard, LoadingCard } from '../widgets';
 import { ListPager, ListSearch, usePagedList } from './ListPager';
 import { DevName, SectionTitle, Panel } from './parts';
 import { MOCKUP_HEAD, MOCKUP_PILL_PLAIN } from './presentation';
+import { productivityNotes } from './productivity-format';
 
 const GRADE_TONE: Record<ProductivityGrade, 'good' | 'warn' | 'bad'> = {
   high: 'good',
@@ -12,110 +18,134 @@ const GRADE_TONE: Record<ProductivityGrade, 'good' | 'warn' | 'bad'> = {
 };
 
 /**
- * Sprint Health §Team & individual productivity — per-developer table graded
- * high/medium/low (`sprint-health-detail.service.ts#productivity`).
+ * Sprint Health §Team & individual productivity — two name-withheld LOC cards
+ * for everyone, and for admins a per-developer table rated by lines added
+ * against the team median (`team-activity/productivity`, ADR-0017).
  *
- * The grade is cut from tickets worked + PRs raised + reviews submitted,
- * never from LOC — `gradeRule` ships with the data and is printed verbatim
- * under the table, because a graded person is entitled to check the rule
- * they were graded by rather than trust the pill.
- *
- * Rows keep the backend's order (grade score), never LOC: the LOC column is
- * context, and ordering people by it would turn it into the ranking the
- * ethics rule forbids (CLAUDE.md, decided 2026-09-07).
+ * The server withholds the rows (`rows: null`) from everyone but admins; this
+ * only draws what arrives. `gradeRule` is printed verbatim under the table: a
+ * rated person is entitled to check the rule rather than trust the pill.
  */
 export function ProductivityPanel({
-  data,
-  resetKey,
+  sprint,
+  projects,
 }: {
-  data: ProductivityView;
-  /** Returns the table to page one when the sprint/projects change. */
-  resetKey: string;
+  sprint: string;
+  /** Projects selected on the board. */
+  projects: string[];
 }) {
-  // Paged and searched, never re-sorted: each page is a slice of the
-  // backend's grade order.
-  const paged = usePagedList(data.rows, resetKey, (r) => r.displayName);
+  const query = useSprintProductivity(sprint, projects);
+  const d = query.data;
   return (
     <section>
       <SectionTitle
         title="Team & individual productivity"
-        echo="tickets worked, commits, PR activity — this sprint"
+        echo="lines added, tickets worked, commits, PR activity — this sprint"
       />
-
-      {/* Rendered only once there are enough contributors to rank — see
-          `highest`/`lowest`'s null case. Names withheld: this is a volume
-          signal, not an attributed leaderboard. */}
-      {data.highest !== null && data.lowest !== null && (
+      {query.isLoading && <LoadingCard />}
+      {query.isError && <ErrorCard error={query.error} />}
+      {d && (
         <>
-          <div className="grid gap-3.5 sm:grid-cols-2">
-            <LocCard tone="high" additions={data.highest.additions} />
-            <LocCard tone="low" additions={data.lowest.additions} />
-          </div>
-          <p className="mb-3.5 mt-2.5 text-xs text-fg-faint">
-            Names withheld above — see the table below for the full, attributed
-            breakdown.
+          {d.highest !== null && d.lowest !== null && (
+            <div className="mb-2.5 grid gap-3.5 sm:grid-cols-2">
+              <LocCard tone="high" additions={d.highest.additions} />
+              <LocCard tone="low" additions={d.lowest.additions} />
+            </div>
+          )}
+          <p className="mb-3.5 text-xs text-fg-faint">
+            {d.rows
+              ? 'Names withheld on the cards. The table below is visible to admins only, and each view is logged.'
+              : 'Names withheld. The per-developer table is visible to admins only.'}
           </p>
+          {d.rows && (
+            <DeveloperTable
+              rows={d.rows}
+              resetKey={`${sprint}|${projects.join(',')}`}
+            />
+          )}
+          <div className="mt-3 space-y-1 text-xs text-fg-faint">
+            {productivityNotes(d).map((note) => (
+              <p key={note}>{note}</p>
+            ))}
+            {/* Not optional: the decision that allows a rated table requires
+                the rule to be displayed with it (ADR-0017). */}
+            <p>{d.gradeRule}</p>
+          </div>
         </>
       )}
+    </section>
+  );
+}
 
-      <Panel>
-        <ListSearch paged={paged} noun="developers" className="mb-3 sm:ml-auto" />
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[720px] text-sm">
-            <thead>
-              <TableHeadRow className={MOCKUP_HEAD}>
-                <th className="py-2 pr-4">Developer</th>
-                <th className="py-2 pr-4 text-right">Lines of code</th>
-                <th className="py-2 pr-4 text-right">Tickets worked</th>
-                <th className="py-2 pr-4 text-right">Commits</th>
-                <th className="py-2 pr-4 text-right">PRs raised</th>
-                <th className="py-2 pr-4 text-right">PRs reviewed</th>
-                <th className="py-2">Productivity</th>
-              </TableHeadRow>
-            </thead>
-            <tbody>
-              {paged.items.map((row) => (
-                <TableBodyRow key={row.developer}>
-                  <td className="py-2.5 pr-4">
-                    <DevName name={row.displayName} />
-                  </td>
-                  <td className="whitespace-nowrap py-2.5 pr-4 text-right tabular-nums">
-                    <span className="font-semibold text-success-fg">
-                      +{row.additions.toLocaleString()}
-                    </span>{' '}
-                    <span className="text-xs font-semibold text-danger-fg">
-                      −{row.deletions.toLocaleString()}
-                    </span>
-                  </td>
-                  <Num>{row.ticketsWorked}</Num>
-                  <Num>{row.commits}</Num>
-                  <Num>{row.prsRaised}</Num>
-                  <Num>{row.prsReviewed}</Num>
-                  <td className="py-2.5">
+function DeveloperTable({
+  rows,
+  resetKey,
+}: {
+  rows: ProductivityRow[];
+  /** Returns the table to page one when the sprint/projects change. */
+  resetKey: string;
+}) {
+  // Paged and searched, never re-sorted: A–Z, as the server sends it.
+  const paged = usePagedList(rows, resetKey, (r) => r.displayName);
+  return (
+    <Panel>
+      <ListSearch paged={paged} noun="developers" className="mb-3 sm:ml-auto" />
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[720px] text-sm">
+          <thead>
+            <TableHeadRow className={MOCKUP_HEAD}>
+              <th className="py-2 pr-4">Developer</th>
+              <th className="py-2 pr-4 text-right">Lines of code</th>
+              <th className="py-2 pr-4 text-right">Tickets worked</th>
+              <th className="py-2 pr-4 text-right">Commits</th>
+              <th className="py-2 pr-4 text-right">PRs raised</th>
+              <th className="py-2 pr-4 text-right">PRs reviewed</th>
+              <th className="py-2">Productivity</th>
+            </TableHeadRow>
+          </thead>
+          <tbody>
+            {paged.items.map((row) => (
+              <TableBodyRow key={row.developer}>
+                <td className="py-2.5 pr-4">
+                  <DevName name={row.displayName} />
+                </td>
+                <td className="whitespace-nowrap py-2.5 pr-4 text-right tabular-nums">
+                  <span className="font-semibold text-success-fg">
+                    +{row.additions.toLocaleString()}
+                  </span>{' '}
+                  <span className="text-xs font-semibold text-danger-fg">
+                    −{row.deletions.toLocaleString()}
+                  </span>
+                </td>
+                <Num>{row.ticketsWorked}</Num>
+                <Num>{row.commits}</Num>
+                <Num>{row.prsRaised}</Num>
+                <Num>{row.prsReviewed}</Num>
+                <td className="py-2.5">
+                  {row.grade ? (
                     <Badge tone={GRADE_TONE[row.grade]} className={MOCKUP_PILL_PLAIN}>
                       {row.grade}
                     </Badge>
-                  </td>
-                </TableBodyRow>
-              ))}
-              {data.rows.length === 0 && (
-                <TableBodyRow>
-                  <td colSpan={7} className="py-4 text-center text-sm text-fg-faint">
-                    No attributed activity in this sprint.
-                  </td>
-                </TableBodyRow>
-              )}
-            </tbody>
-          </table>
-        </div>
-        <ListPager paged={paged} noun="developers" />
-
-        {/* Not in the mockup, and not optional: the 2026-09-07 decision that
-            allows this graded table requires the rule it is computed from to
-            be displayed with it (CLAUDE.md "Metrics are ethics-first"). */}
-        <p className="mt-3 text-xs text-fg-faint">{data.gradeRule}</p>
-      </Panel>
-    </section>
+                  ) : (
+                    <span className="text-fg-faint" title="Not rated">
+                      —
+                    </span>
+                  )}
+                </td>
+              </TableBodyRow>
+            ))}
+            {rows.length === 0 && (
+              <TableBodyRow>
+                <td colSpan={7} className="py-4 text-center text-sm text-fg-faint">
+                  No attributed activity in this sprint.
+                </td>
+              </TableBodyRow>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <ListPager paged={paged} noun="developers" />
+    </Panel>
   );
 }
 

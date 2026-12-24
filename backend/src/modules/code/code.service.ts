@@ -412,7 +412,26 @@ export class CodeService implements OnModuleInit {
     });
   }
 
-  /** Pull requests addressed by correlation refs: "<repoId>#<number>" (ADR-0015). */
+  /**
+   * PRs addressed by correlation refs, open and closed ones included. Sprint
+   * Health reads this: it counts PRs raised and reviewed, which an open PR is.
+   */
+  async listPullRequestsInAnyStateByRefs(
+    tenantId: string,
+    refs: string[],
+  ): Promise<PullRequest[]> {
+    const parsed = refs
+      .map(parsePrRef)
+      .filter((r): r is NonNullable<typeof r> => r !== null);
+    if (parsed.length === 0) {
+      return [];
+    }
+    return this.prisma.pullRequest.findMany({
+      where: { tenantId, OR: numbersByRepoId(parsed) },
+    });
+  }
+
+  /** MERGED pull requests addressed by correlation refs: "<repoId>#<number>" (ADR-0015). */
   listPullRequestsByRefs(
     tenantId: string,
     refs: string[],

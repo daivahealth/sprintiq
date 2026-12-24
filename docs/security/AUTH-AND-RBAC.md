@@ -75,7 +75,7 @@ SprintIQ is not a surveillance tool — and RBAC enforces it:
 - **Individual-level metrics default to team/aggregate presentation.** Drill-into-individual is gated by role and framed for *support*, not ranking.
 - **No leaderboards or individual performance scores** are exposed via any role.
 - A developer sees their *own* detail; managers see team aggregates and supportive (not punitive) individual context where role-appropriate.
-- Anti-vanity by design: e.g., LOC is never surfaced as a productivity score.
+- Anti-vanity by design: e.g., LOC is never surfaced as a productivity score — except on the one admin-only table in §5.4, by recorded decision.
 
 ### 5.1 The Watchlist, and its exclusions
 
@@ -119,6 +119,14 @@ The per-developer Jira efforts page (hours logged per day, [features/DASHBOARDS.
 - **`GET /dashboards/sprint-health/efforts/sprints`** — the page's sprint picker, admin-only like the page. Sprint names and dates only, so not audited.
 - **`/dashboards/sprint-health/people`** (2026-12-02) — the list Efforts shows. Admin-only on every verb (`@Roles(Role.ADMIN)`), tenant-scoped (writes filter on `{ id, tenantId }`, so another tenant's id is a `404`), every mutation audited by the global `AuditInterceptor`, removal soft.
 - People are listed A–Z, never ranked; suppressions (bots, admin exclusions, live Watchlist exclusions) apply before anyone is named. A listed name with no settled Jira account is shown as a gap, never guessed.
+
+### 5.4 Sprint Health → productivity table
+
+A named per-developer table rated by lines added against the team median, decided under [ADR-0017](../ADR/0017-sprint-productivity-loc-rating.md) on 2026-12-24.
+
+- **`GET /team-activity/productivity`** — open to every board viewer for the two figure-only cards, but `rows` is `null` unless the caller is an admin. The check is in the controller, on the JWT's roles, because one route serves both; the names never leave the server for anyone else. Caller's tenant only.
+- **Every admin view is audit-logged before the names are returned** (`team_activity.productivity.view`, target the sprint, metadata the projects and names shown), with `recordStrict`: a failed audit write returns no names, and `503` when no strict sink is wired.
+- The table was removed from `GET /dashboards/sprint-health`, which every role can read.
 
 ---
 
