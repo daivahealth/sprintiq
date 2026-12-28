@@ -20,7 +20,7 @@ const GRADE_TONE: Record<ProductivityGrade, 'good' | 'warn' | 'bad'> = {
 /**
  * Sprint Health §Team & individual productivity — two name-withheld LOC cards
  * for everyone, and for admins a per-developer table rated by lines added
- * against the team median (`team-activity/productivity`, ADR-0017).
+ * against the team median (`team-activity/productivity`, ADR-0018).
  *
  * The server withholds the rows (`rows: null`) from everyone but admins; this
  * only draws what arrives. `gradeRule` is printed verbatim under the table: a
@@ -68,7 +68,7 @@ export function ProductivityPanel({
               <p key={note}>{note}</p>
             ))}
             {/* Not optional: the decision that allows a rated table requires
-                the rule to be displayed with it (ADR-0017). */}
+                the rule to be displayed with it (ADR-0018). */}
             <p>{d.gradeRule}</p>
           </div>
         </>

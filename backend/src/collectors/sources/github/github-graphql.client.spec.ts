@@ -257,6 +257,27 @@ describe('GithubGraphqlClient', () => {
     expect(page.failed).toBeUndefined();
   });
 
+  it.each([
+    ['Resource protected by organization SAML enforcement', {}, true],
+    ['You have exceeded a secondary rate limit', {}, undefined],
+    ['Forbidden', { 'x-ratelimit-remaining': '0' }, undefined],
+    ['Forbidden', { 'retry-after': '60' }, undefined],
+  ])(
+    'tells a refused token from a rate limit: %s %j',
+    async (text, headers, forbidden) => {
+      global.fetch = jest.fn().mockResolvedValue({
+        ...fakeResponse({ ok: false, status: 403, headers }),
+        text: async () => text,
+      }) as unknown as typeof fetch;
+
+      const res = await client.query('tok', 'query { viewer { login } }', {});
+
+      expect(res.forbidden).toBe(forbidden);
+      // Collectors back off either way, exactly as before.
+      expect(res.rateLimitedUntil).toBeInstanceOf(Date);
+    },
+  );
+
   // ------------------------------------------------------------- pagination
 
   it('returns the opaque endCursor so the walk can resume where it stopped', async () => {

@@ -34,7 +34,7 @@ export class TeamActivityController {
 
   /**
    * The highest/lowest contributor cards, and the per-developer table rated by
-   * lines added against the team median (ADR-0017).
+   * lines added against the team median (ADR-0018).
    *
    * Not `@Roles(ADMIN)`: the cards are figures only and every board viewer
    * gets them. The table names people, so `rows` is `null` for anyone but an

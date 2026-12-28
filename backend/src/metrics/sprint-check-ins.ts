@@ -1,6 +1,10 @@
 import { istDateKey } from '../common/time';
 import { jiraSourceKeyOf } from '../correlation/developer-identity.util';
-import { PersonMatchStatus, ResolvedPerson } from './sprint-health-people';
+import {
+  PersonMatchStatus,
+  ResolvedPerson,
+  listMembership,
+} from './sprint-health-people';
 
 /**
  * Sprint Health → Daily check-ins: the calendar and the counting, free of any
@@ -272,44 +276,6 @@ export interface ListedMove extends AttributedMove {
   developer?: string;
 }
 
-const SETTLED: ReadonlySet<PersonMatchStatus> = new Set(['matched', 'pinned']);
-
-/**
- * Who on the list can own a Jira account or a developer: settled,
- * unsuppressed entries. Gaps and suppressed entries own nothing.
- */
-function peopleMembership(people: ResolvedPerson[]): {
-  byAccount: Map<string, ResolvedPerson>;
-  byDeveloper: Map<string, ResolvedPerson>;
-  settled: ResolvedPerson[];
-  gaps: ResolvedPerson[];
-  suppressed: number;
-} {
-  const byAccount = new Map<string, ResolvedPerson>();
-  const byDeveloper = new Map<string, ResolvedPerson>();
-  const settled: ResolvedPerson[] = [];
-  const gaps: ResolvedPerson[] = [];
-  let suppressed = 0;
-  for (const person of people) {
-    if (person.suppressed) {
-      suppressed++;
-      continue;
-    }
-    if (!SETTLED.has(person.status)) {
-      gaps.push(person);
-      continue;
-    }
-    settled.push(person);
-    for (const key of person.accountKeys) {
-      byAccount.set(key, person);
-    }
-    if (person.developer) {
-      byDeveloper.set(person.developer, person);
-    }
-  }
-  return { byAccount, byDeveloper, settled, gaps, suppressed };
-}
-
 /** A Jira account tied to a sprint ticket: its assignee or a status changer. */
 export interface TicketInvolvement {
   login: string | null;
@@ -328,7 +294,7 @@ export function involvedEntryIds(
   people: ResolvedPerson[],
   involvement: TicketInvolvement[],
 ): Set<string> {
-  const { byAccount, byDeveloper } = peopleMembership(people);
+  const { byAccount, byDeveloper } = listMembership(people);
   const ids = new Set<string>();
   for (const account of involvement) {
     const key = jiraSourceKeyOf({
@@ -372,8 +338,9 @@ export function scopeToPeopleList(input: {
   /** Entry ids from `involvedEntryIds`. */
   involved: ReadonlySet<string>;
 }): { rows: CheckInRow[]; roster: PeopleRoster; transitionsUncounted: number } {
-  const { byAccount, byDeveloper, settled, gaps, suppressed } =
-    peopleMembership(input.people);
+  const { byAccount, byDeveloper, settled, gaps, suppressed } = listMembership(
+    input.people,
+  );
   const shown = settled.filter((person) => input.involved.has(person.id));
 
   const rowKey = (person: ResolvedPerson) =>

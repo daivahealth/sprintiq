@@ -35,6 +35,7 @@ import { JiraSprintReconcilerService } from './sources/jira/jira-sprint-reconcil
 import { JiraStoryDateReconcilerService } from './sources/jira/jira-story-date-reconciler.service';
 import { JiraWorklogReconcilerService } from './sources/jira/jira-worklog-reconciler.service';
 import { JiraClient } from './sources/jira/jira.client';
+import { JiraSprintVerifyService } from './sources/jira/jira-sprint-verify.service';
 import { JiraCollector } from './sources/jira/jira.collector';
 import { SignatureVerifierRegistry } from './webhooks/signature-verifier.registry';
 import { WebhooksController } from './webhooks/webhooks.controller';
@@ -89,6 +90,7 @@ import { WebhooksController } from './webhooks/webhooks.controller';
     GithubCopilotSchedulerService,
     GithubActivityVerifyService,
     JiraClient,
+    JiraSprintVerifyService,
     JiraCollector,
     JiraSprintReconcilerService,
     JiraStoryDateReconcilerService,
@@ -113,6 +115,8 @@ import { WebhooksController } from './webhooks/webhooks.controller';
     GithubCopilotSchedulerService,
     // Read-only re-collection for the activity verifier (BC-13 reconciles).
     GithubActivityVerifyService,
+    // Read-only Jira sprint read for the sprint verification (ADR-0017).
+    JiraSprintVerifyService,
     JiraSprintReconcilerService,
     JiraStoryDateReconcilerService,
     JiraWorklogReconcilerService,

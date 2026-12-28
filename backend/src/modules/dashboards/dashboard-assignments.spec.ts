@@ -49,7 +49,7 @@ describe('dashboardAssignments', () => {
     );
   });
 
-  it('shows the Sprint Health Efforts and People subpages to admins only', () => {
+  it('shows the Sprint Health Efforts, People and Verification subpages to admins only', () => {
     const sprintHealth = dashboardAssignments([Role.ADMIN]).find(
       (d) => d.key === 'sprint-health',
     );
@@ -57,12 +57,16 @@ describe('dashboardAssignments', () => {
       '/sprint-health',
       '/sprint-health/efforts',
       '/sprint-health/people',
+      '/sprint-health/verification',
     ]);
     const viewer = dashboardAssignments([Role.DEVELOPER]).find(
       (d) => d.key === 'sprint-health',
     );
     expect(viewer?.children?.map((c) => c.path) ?? []).not.toContain(
       '/sprint-health/people',
+    );
+    expect(viewer?.children?.map((c) => c.path) ?? []).not.toContain(
+      '/sprint-health/verification',
     );
   });
 

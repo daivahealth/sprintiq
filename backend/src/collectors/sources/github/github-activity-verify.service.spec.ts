@@ -590,3 +590,371 @@ describe('GithubActivityVerifyService branchCommitsCollectedThrough across organ
     ).toBe('2026-10-27T09:35:00.000Z');
   });
 });
+
+describe('GithubActivityVerifyService.verifySprint', () => {
+  const tips: Handler = () =>
+    ok({
+      repository: {
+        refs: {
+          pageInfo: { hasNextPage: false },
+          nodes: [
+            {
+              name: 'ACT-1-login',
+              target: {
+                __typename: 'Commit',
+                committedDate: '2026-10-20T00:00:00Z',
+              },
+            },
+          ],
+        },
+      },
+    });
+  const pull = (number: number, createdAt: string, reviewedAt?: string) => ({
+    __typename: 'PullRequest',
+    number,
+    repository: { nameWithOwner: 'acme/api' },
+    title: `ACT-${number} change`,
+    state: 'OPEN',
+    createdAt,
+    mergedAt: null,
+    headRefName: `ACT-${number}-branch`,
+    author: { login: 'dev' },
+    reviews: { nodes: reviewedAt ? [{ submittedAt: reviewedAt }] : [] },
+  });
+
+  it('reads every author’s commits: the history query carries no author filter', async () => {
+    let historyQuery = '';
+    const { service } = build({
+      Tips: tips,
+      Histories: (_vars, query) => {
+        historyQuery = query;
+        return ok({
+          repository: {
+            h0: {
+              target: {
+                history: {
+                  pageInfo: { hasNextPage: false },
+                  nodes: [
+                    commitNode('a1', '2026-10-05T00:00:00Z', 'dev'),
+                    commitNode('a2', '2026-10-06T00:00:00Z', 'someone-else'),
+                  ],
+                },
+              },
+            },
+          },
+        });
+      },
+      SprintPulls: () =>
+        ok({
+          search: {
+            issueCount: 1,
+            pageInfo: { hasNextPage: false },
+            nodes: [pull(7, '2026-10-02T00:00:00Z', '2026-10-02T05:00:00Z')],
+          },
+        }),
+      PullCommits: () => ok({ repository: { p0: { commits: { nodes: [] } } } }),
+    });
+
+    const snap = await service.verifySprint({
+      tenantId: 't1',
+      from: FROM,
+      to: TO,
+    });
+
+    expect(historyQuery).not.toContain('author:');
+    expect(historyQuery).not.toContain('CommitAuthor');
+    expect(snap.commits.map((c) => c.sha).sort()).toEqual(['a1', 'a2']);
+    expect(snap.commits[0].branches).toEqual(['ACT-1-login']);
+    expect(snap.pullRequests).toEqual([
+      expect.objectContaining({
+        repoFullName: 'acme/api',
+        number: '7',
+        branch: 'ACT-7-branch',
+        state: 'open',
+        firstReviewAt: '2026-10-02T05:00:00Z',
+      }),
+    ]);
+    expect(snap.unverified).toEqual([]);
+  });
+
+  it('halves a PR search window that exceeds GitHub’s 1,000-result cap', async () => {
+    const queries: string[] = [];
+    const { service } = build({
+      Tips: () => ok({ repository: { refs: { pageInfo: {}, nodes: [] } } }),
+      SprintPulls: (vars) => {
+        const q = String(vars.q);
+        queries.push(q);
+        // The whole window is too big; each half fits.
+        const whole = q.includes(
+          `created:${searchStamp(FROM)}..${searchStamp(TO)}`,
+        );
+        return ok({
+          search: {
+            issueCount: whole ? 1500 : 1,
+            pageInfo: { hasNextPage: false },
+            nodes: whole ? [] : [pull(queries.length, '2026-10-10T00:00:00Z')],
+          },
+        });
+      },
+      PullCommits: () =>
+        ok({
+          repository: {
+            p0: { commits: { nodes: [] } },
+            p1: { commits: { nodes: [] } },
+          },
+        }),
+    });
+
+    const snap = await service.verifySprint({
+      tenantId: 't1',
+      from: FROM,
+      to: TO,
+    });
+
+    expect(queries).toHaveLength(3);
+    expect(snap.pullRequests).toHaveLength(2);
+    expect(snap.unverified).toEqual([]);
+  });
+
+  it('repeats a call dropped in transit once, and reads the whole message', async () => {
+    let calls = 0;
+    const { service } = build({
+      Tips: tips,
+      SprintPulls: () =>
+        ok({
+          search: {
+            issueCount: 0,
+            pageInfo: { hasNextPage: false },
+            nodes: [],
+          },
+        }),
+      Histories: () => {
+        calls += 1;
+        return calls === 1
+          ? { erroredPaths: new Set(), failed: true }
+          : ok({
+              repository: {
+                h0: {
+                  target: {
+                    history: {
+                      pageInfo: { hasNextPage: false },
+                      nodes: [
+                        {
+                          ...commitNode('a1', '2026-10-05T00:00:00Z', 'dev'),
+                          message: 'Fix login\n\nACT-2',
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            });
+      },
+    });
+    const snap = await service.verifySprint({
+      tenantId: 't1',
+      from: FROM,
+      to: TO,
+    });
+    expect(calls).toBe(2);
+    expect(snap.unverified).toEqual([]);
+    expect(snap.commits[0].message).toBe('Fix login\n\nACT-2');
+  });
+
+  it('stops paging a branch once shared history accounts for all of it', async () => {
+    const commit = (oid: string, parents: string[]) => ({
+      ...commitNode(oid, '2026-10-05T00:00:00Z', 'dev'),
+      parents: {
+        totalCount: parents.length,
+        nodes: parents.map((p) => ({ oid: p })),
+      },
+    });
+    const asked: string[] = [];
+    const page = (nodes: unknown[], totalCount: number, more: boolean) => ({
+      target: {
+        history: {
+          totalCount,
+          pageInfo: { hasNextPage: more, endCursor: 'next' },
+          nodes,
+        },
+      },
+    });
+    const run = async (sideTotal: number) => {
+      asked.length = 0;
+      const { service } = build({
+        Tips: () =>
+          ok({
+            repository: {
+              refs: {
+                pageInfo: { hasNextPage: false },
+                nodes: ['main', 'side'].map((name) => ({ name, target: {} })),
+              },
+            },
+          }),
+        SprintPulls: () =>
+          ok({ search: { issueCount: 0, pageInfo: {}, nodes: [] } }),
+        Histories: (vars) => {
+          const out: Record<string, unknown> = {};
+          for (let i = 0; vars[`q${i}`]; i++) {
+            const name = String(vars[`q${i}`]).replace('refs/heads/', '');
+            const second = Boolean(vars[`c${i}`]);
+            asked.push(`${name}${second ? ':2' : ''}`);
+            out[`h${i}`] =
+              name === 'main'
+                ? page([commit('m2', ['m1']), commit('m1', ['old'])], 2, false)
+                : second
+                  ? page([commit('x', [])], sideTotal, false)
+                  : page([commit('s1', ['m2'])], sideTotal, true);
+          }
+          return ok({ repository: out });
+        },
+      });
+      const snap = await service.verifySprint({
+        tenantId: 't1',
+        from: FROM,
+        to: TO,
+      });
+      return Object.fromEntries(
+        snap.commits.map((c) => [c.sha, [...c.branches].sort()]),
+      );
+    };
+    // s1 + m2 + m1 is everything GitHub counts on `side`.
+    expect(await run(3)).toEqual({
+      s1: ['side'],
+      m2: ['main', 'side'],
+      m1: ['main', 'side'],
+    });
+    expect(asked).toEqual(['main', 'side']);
+    // One commit unaccounted for: the branch is read on.
+    expect((await run(4)).x).toEqual(['side']);
+    expect(asked).toContain('side:2');
+  });
+
+  it('waits out a short throttle and carries on, instead of giving up', async () => {
+    let calls = 0;
+    const { service } = build({
+      Tips: () => {
+        calls += 1;
+        return calls === 1
+          ? { erroredPaths: new Set(), rateLimitedUntil: new Date() }
+          : ok({ repository: { refs: { pageInfo: {}, nodes: [] } } });
+      },
+      SprintPulls: () =>
+        ok({
+          search: {
+            issueCount: 0,
+            pageInfo: { hasNextPage: false },
+            nodes: [],
+          },
+        }),
+    });
+    const snap = await service.verifySprint({
+      tenantId: 't1',
+      from: FROM,
+      to: TO,
+    });
+    expect(calls).toBe(2);
+    expect(snap.unverified).toEqual([]);
+  });
+
+  it('skips a PR’s commit list only when its head was read on its own branch', async () => {
+    const asked: unknown[] = [];
+    const { service } = build({
+      Tips: tips,
+      Histories: () =>
+        ok({
+          repository: {
+            h0: {
+              target: {
+                history: {
+                  pageInfo: { hasNextPage: false },
+                  nodes: [commitNode('a1', '2026-10-05T00:00:00Z', 'dev')],
+                },
+              },
+            },
+          },
+        }),
+      SprintPulls: () =>
+        ok({
+          search: {
+            issueCount: 2,
+            pageInfo: { hasNextPage: false },
+            nodes: [
+              {
+                ...pull(1, '2026-10-02T00:00:00Z'),
+                headRefName: 'ACT-1-login',
+                headRefOid: 'a1',
+              },
+              // Same head commit, but on a branch that was not read.
+              { ...pull(2, '2026-10-02T00:00:00Z'), headRefOid: 'a1' },
+            ],
+          },
+        }),
+      PullCommits: (vars, query) => {
+        asked.push(vars.n0, vars.n1);
+        expect(query).not.toContain('additions');
+        return ok({ repository: { p0: { commits: { nodes: [] } } } });
+      },
+    });
+    await service.verifySprint({ tenantId: 't1', from: FROM, to: TO });
+    expect(asked).toEqual([2, undefined]);
+  });
+
+  it('reports a refused token as forbidden and keeps reading elsewhere', async () => {
+    const { service } = build({
+      Tips: () => ({
+        erroredPaths: new Set(),
+        rateLimitedUntil: new Date(),
+        forbidden: true,
+      }),
+      SprintPulls: () =>
+        ok({
+          search: {
+            issueCount: 0,
+            pageInfo: { hasNextPage: false },
+            nodes: [],
+          },
+        }),
+    });
+    const snap = await service.verifySprint({
+      tenantId: 't1',
+      from: FROM,
+      to: TO,
+    });
+    expect(snap.unverified.length).toBeGreaterThan(0);
+    expect(new Set(snap.unverified.map((u) => u.reason))).toEqual(
+      new Set(['forbidden']),
+    );
+  });
+
+  it('names its own time setting when it runs out of time', async () => {
+    const { service } = build({ Tips: tips });
+    const snap = await service.verifySprint({
+      tenantId: 't1',
+      from: FROM,
+      to: TO,
+      deadline: Date.now() - 1,
+    });
+    expect(snap.unverified[0].detail).toContain('SPRINT_VERIFY_TIME_BUDGET_MS');
+  });
+
+  it('reports a search it could not complete instead of an empty answer', async () => {
+    const { service } = build({
+      Tips: () => ok({ repository: { refs: { pageInfo: {}, nodes: [] } } }),
+      SprintPulls: () => ({
+        erroredPaths: new Set(),
+        failed: true,
+      }),
+    });
+
+    const snap = await service.verifySprint({
+      tenantId: 't1',
+      from: FROM,
+      to: TO,
+    });
+
+    expect(snap.unverified).toEqual([
+      expect.objectContaining({ kind: 'pull_requests', reason: 'failed' }),
+    ]);
+  });
+});

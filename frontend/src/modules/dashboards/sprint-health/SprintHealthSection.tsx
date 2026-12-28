@@ -37,6 +37,13 @@ const TABS = [
     title: 'Sprint Health’s own list of people — who Efforts shows. Admins only.',
     adminOnly: true,
   },
+  {
+    to: '/sprint-health/verification',
+    end: false,
+    label: 'Verification',
+    title: 'Check the commit-activity tiles against Jira and GitHub (ADR-0017). Admins only.',
+    adminOnly: true,
+  },
 ];
 
 export function SprintHealthSection() {

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
 import { cn } from '../../../lib/utils';
 import { initials } from './presentation';
 
@@ -58,21 +58,29 @@ export function Panel({
  * A flat metric tile (the mockup's `.metric-card`): figure, label, and an
  * optional quieter sub-line. Replaced the metallic `MetalStat` on this board
  * (2026-11-12).
+ *
+ * With `help`, the label is a hover/focus target that explains itself. The
+ * tooltip is as wide as the tile and opens below it, so it cannot run off the
+ * side of the screen or, for tiles near the top of the board, off the top.
  */
 export function Tile({
   label,
   value,
   hint,
+  help,
   valueClassName,
 }: {
   label: string;
   value: string | number;
   hint?: string;
+  /** What the label means, for terms a reader could take two ways. */
+  help?: string;
   /** Tone override for the figure, e.g. `text-warning-fg` when it needs attention. */
   valueClassName?: string;
 }) {
+  const helpId = useId();
   return (
-    <div className="rounded-xl border border-border bg-surface px-4 py-3.5">
+    <div className="relative rounded-xl border border-border bg-surface px-4 py-3.5">
       <div
         className={cn(
           'text-2xl font-bold tracking-[-0.02em] tabular-nums text-fg',
@@ -81,7 +89,28 @@ export function Tile({
       >
         {value}
       </div>
-      <div className="mt-0.5 text-[12.5px] text-fg-muted">{label}</div>
+      <div className="mt-0.5 text-[12.5px] text-fg-muted">
+        {help ? (
+          <span className="group/help">
+            <span
+              tabIndex={0}
+              aria-describedby={helpId}
+              className="cursor-help underline decoration-dotted underline-offset-2"
+            >
+              {label}
+            </span>
+            <span
+              id={helpId}
+              role="tooltip"
+              className="pointer-events-none absolute inset-x-0 top-full z-20 mt-2 -translate-y-1 rounded border border-border bg-popover px-2.5 py-1.5 text-xs text-fg-secondary opacity-0 transition duration-150 group-focus-within/help:translate-y-0 group-focus-within/help:opacity-100 group-hover/help:translate-y-0 group-hover/help:opacity-100"
+            >
+              {help}
+            </span>
+          </span>
+        ) : (
+          label
+        )}
+      </div>
       {hint && <div className="mt-1.5 text-[11px] text-fg-faint">{hint}</div>}
     </div>
   );

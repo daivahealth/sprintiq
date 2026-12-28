@@ -1,4 +1,4 @@
-# ADR-0017: The Sprint Health productivity rating is cut from lines added (admin only)
+# ADR-0018: The Sprint Health productivity rating is cut from lines added (admin only)
 
 - **Status:** Accepted — implemented 2026-12-24
 - **Date:** 2026-12-24
@@ -28,7 +28,7 @@ The Team & Code Activity spec defines the rating differently: a developer's line
 
 - **The rating measures volume, not delivery.** Someone who mostly reviews, or who removes dead code, can be rated low. That is the known cost of the choice, and why the rule text says what it says.
 - **Non-admin roles lose the table they could see before.** They keep the cards.
-- **Lockfiles and generated files are still counted** (api/README.md §12 #77). The spec excludes them, but SprintIQ stores only per-commit totals. In this repository's own history lockfiles were about 10% of lines added, and one commit added 2,037. The rule text discloses it.
+- **Lockfiles and generated files are still counted** (api/README.md §12 #79). The spec excludes them, but SprintIQ stores only per-commit totals. In this repository's own history lockfiles were about 10% of lines added, and one commit added 2,037. The rule text discloses it.
 - **Merge detection depends on `parentCount`.** A commit without it counts as authored, which can double a branch's lines. Run the commit backfill before relying on the ratings.
 
 ## Alternatives considered

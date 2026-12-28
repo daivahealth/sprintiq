@@ -1,6 +1,6 @@
 /**
  * The Sprint Health productivity table's rating (METRICS.md
- * `sprint_productivity_grade`, ADR-0017).
+ * `sprint_productivity_grade`, ADR-0018).
  *
  * Since 2026-12-24 the rating is cut from lines added against the team median.
  * That replaced a composite of tickets, PRs and reviews, and with it the

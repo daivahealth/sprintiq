@@ -279,3 +279,52 @@ function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
     map.set(key, [value]);
   }
 }
+
+const SETTLED_STATUSES: ReadonlySet<PersonMatchStatus> = new Set([
+  'matched',
+  'pinned',
+]);
+
+/** Whether an entry's Jira match is settled — the only entries that own anything. */
+export const isSettledPerson = (person: ResolvedPerson): boolean =>
+  SETTLED_STATUSES.has(person.status);
+
+/**
+ * Who on the list can own a Jira account or a developer, for every panel that
+ * scopes to the list (Daily check-ins, Code Commit Activity): settled,
+ * unsuppressed entries only. Suppressed entries are counted, never named;
+ * entries with no settled match are gaps.
+ */
+export function listMembership(people: ResolvedPerson[]): {
+  byAccount: Map<string, ResolvedPerson>;
+  byDeveloper: Map<string, ResolvedPerson>;
+  /** Unsuppressed entries with a settled match. */
+  settled: ResolvedPerson[];
+  /** Unsuppressed entries with no settled match. */
+  gaps: ResolvedPerson[];
+  suppressed: number;
+} {
+  const byAccount = new Map<string, ResolvedPerson>();
+  const byDeveloper = new Map<string, ResolvedPerson>();
+  const settled: ResolvedPerson[] = [];
+  const gaps: ResolvedPerson[] = [];
+  let suppressed = 0;
+  for (const person of people) {
+    if (person.suppressed) {
+      suppressed++;
+      continue;
+    }
+    if (!isSettledPerson(person)) {
+      gaps.push(person);
+      continue;
+    }
+    settled.push(person);
+    for (const key of person.accountKeys) {
+      byAccount.set(key, person);
+    }
+    if (person.developer) {
+      byDeveloper.set(person.developer, person);
+    }
+  }
+  return { byAccount, byDeveloper, settled, gaps, suppressed };
+}
