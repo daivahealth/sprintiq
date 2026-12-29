@@ -55,6 +55,14 @@ import {
 } from './sprint-check-ins';
 import { EffortsView, buildEfforts } from './sprint-efforts';
 import { SprintHealthPeopleService } from './sprint-health-people.service';
+import {
+  MIN_COMMITTERS_TO_RATE,
+  PRODUCTIVITY_RULE_TEXT,
+  ProductivityRow,
+  ProductivityView,
+  median,
+  rateAgainstMedian,
+} from './sprint-productivity';
 
 /** The sprint's own elapsed window, clamped to now. */
 export interface SprintWindowDates {
@@ -371,31 +379,6 @@ const BUCKET_ORDER: Record<JiraStatusBucket, number> = {
   done: 2,
 };
 
-export type ProductivityGrade = 'high' | 'medium' | 'low';
-
-export interface ProductivityRow {
-  /** Canonical developer id. */
-  developer: string;
-  displayName: string;
-  additions: number;
-  deletions: number;
-  ticketsWorked: number;
-  commits: number;
-  prsRaised: number;
-  prsReviewed: number;
-  /** The composite the grade is cut from. */
-  score: number;
-  grade: ProductivityGrade;
-}
-
-export interface ProductivityView {
-  /** Sorted by `score` descending — the same order the grade cut reads. */
-  rows: ProductivityRow[];
-  highest: { additions: number } | null;
-  lowest: { additions: number } | null;
-  gradeRule: string;
-}
-
 export interface RcStory {
   key: string;
   title: string;
@@ -456,27 +439,6 @@ const JIRA_PRIORITY_LEVELS = ['Highest', 'High', 'Medium', 'Low', 'Lowest'];
  * imply the instance has a category it does not.
  */
 const UNPRIORITISED = 'Unprioritised';
-
-/**
- * The composite the high/medium/low grade is cut from.
- *
- * Deliberately excludes lines of code. LOC measures how much text changed, not
- * how much was delivered, and a grade that tracked it would reward churn and
- * punish the person who deleted 400 lines of dead code. The rule ships to the
- * client in `gradeRule` and is printed under the table, so the reader can
- * check the verdict rather than trust it.
- */
-const scoreOf = (r: {
-  ticketsWorked: number;
-  prsRaised: number;
-  prsReviewed: number;
-}) => r.ticketsWorked + r.prsRaised + r.prsReviewed;
-
-const GRADE_RULE =
-  "Tertiles of tickets worked + PRs raised + reviews submitted, across this sprint's contributors — not lines of code.";
-
-/** Fewer than this many scored contributors is not a distribution to cut. */
-const MIN_CONTRIBUTORS_TO_RANK = 3;
 
 /** Days Efforts shows when the caller does not specify a range. */
 const EFFORTS_PAGE_DAYS = 7;
@@ -745,12 +707,9 @@ export class SprintHealthDetailService {
   }
 
   /**
-   * Per-developer productivity for the sprint, graded high/medium/low.
-   *
-   * The grade is cut from `scoreOf` — tickets worked + PRs raised + reviews
-   * submitted — never from LOC. `additions`/`deletions` still ride along on
-   * each row because the reader needs to SEE the LOC figure to trust that it
-   * didn't drive the grade next to it.
+   * Per-developer productivity for the sprint, rated by lines added against
+   * the team median (`sprint-productivity.ts`, ADR-0018). The rows name
+   * people, so who may read them is the controller's gate; the cards don't.
    */
   async productivity(
     sprintExternalId: string,
@@ -780,8 +739,7 @@ export class SprintHealthDetailService {
     // Scoped to THIS SPRINT'S OWN item keys, not merely the project: a
     // tenant-wide (or project-wide) window would fold in a developer's
     // transitions on any OTHER sprint's issue that happens to fall inside
-    // these calendar dates, corrupting the exact composite the grade is cut
-    // from.
+    // these calendar dates, crediting this sprint with another's tickets.
     //
     // NOT the figure the check-in grid shows: this counts distinct items of
     // every type, once per sprint (`ticketsWorked`); the grid counts distinct
@@ -830,9 +788,8 @@ export class SprintHealthDetailService {
 
     // Bots, deprovisioned accounts and admin-withheld entities never become a
     // ROW on this table: it is the one board on the platform that publishes an
-    // attributed per-person grade, and a bot (Dependabot raises plenty of PRs)
-    // can otherwise land in the top tertile and be graded `high` right next to
-    // the humans it's compared against. Matches `bridgeCoverage`'s rule —
+    // attributed per-person grade, and a bot can otherwise shift the median
+    // the humans are rated against. Matches `bridgeCoverage`'s rule —
     // excluded from figures that count PEOPLE. Their commits still land in
     // `commits`/LOC totals elsewhere (`commitActivity`'s `commits.length`,
     // unaffected).
@@ -848,10 +805,18 @@ export class SprintHealthDetailService {
     // Authored commits only: a merge commit's lines are the merged branch's a
     // second time, credited to the merger (METRICS.md §0). This table shows
     // LOC by name, so the double count would land on a named person.
+    let commitsWithUnknownMergeStatus = 0;
+    let commitsWithoutLineChanges = 0;
     for (const commit of partitionMerges(commits).authored) {
       const person = attributeCommit(commit, index);
       if (!person || isExcludedPerson(person)) {
         continue;
+      }
+      if (commit.parentCount == null) {
+        commitsWithUnknownMergeStatus += 1;
+      }
+      if (commit.additions + commit.deletions === 0) {
+        commitsWithoutLineChanges += 1;
       }
       const a = acc(person);
       a.additions += commit.additions;
@@ -906,65 +871,46 @@ export class SprintHealthDetailService {
       acc(person).prsReviewed += 1;
     }
 
-    const scored = [...byDeveloper.entries()]
-      .map(([developer, a]) => {
-        const row = {
-          developer,
-          displayName: index.displayNames.get(developer) ?? developer,
-          additions: a.additions,
-          deletions: a.deletions,
-          ticketsWorked: a.ticketKeys.size,
-          commits: a.commits,
-          prsRaised: a.prsRaised,
-          prsReviewed: a.prsReviewed,
-        };
-        return { ...row, score: scoreOf(row) };
-      })
-      // Highest score first — the order the tertile cut reads, and the order
-      // the table renders in. `displayName` breaks a tied score so two equal
-      // rows can never land in different bands by incidental Map-insertion
-      // order — the panel's whole claim is that the verdict is checkable.
+    // Only people with a counted commit are compared. A developer who reviewed
+    // or moved tickets stays in the table, unrated: a zero from someone whose
+    // work isn't commits would read as "low" and drag the median down.
+    const lines = [...byDeveloper.values()]
+      .filter((a) => a.commits > 0)
+      .map((a) => a.additions);
+    const medianAdditions =
+      lines.length < MIN_COMMITTERS_TO_RATE ? null : median(lines);
+    // A zero median rates nobody, so the cards have no team to sit against.
+    const rateable = Boolean(medianAdditions);
+
+    const rows: ProductivityRow[] = [...byDeveloper.entries()]
+      .map(([developer, a]) => ({
+        developer,
+        displayName: index.displayNames.get(developer) ?? developer,
+        additions: a.additions,
+        deletions: a.deletions,
+        ticketsWorked: a.ticketKeys.size,
+        commits: a.commits,
+        prsRaised: a.prsRaised,
+        prsReviewed: a.prsReviewed,
+        grade:
+          a.commits > 0
+            ? rateAgainstMedian(a.additions, medianAdditions)
+            : null,
+      }))
       .sort(
         (a, b) =>
-          b.score - a.score || a.displayName.localeCompare(b.displayName),
+          a.displayName.localeCompare(b.displayName) ||
+          a.developer.localeCompare(b.developer),
       );
-
-    // Only contributors who carry SOME signal are a distribution to cut. A
-    // commit-only developer (score 0 — real work, but not this composite's
-    // kind) is not a rankable contributor: including them would let two
-    // zero-score developers pad `scored.length` past the threshold and hand
-    // the one actual signal-carrier a "high" grade off an n of one.
-    const signalCarriers = scored.filter((r) => r.score > 0);
-    const tooFewToRank = signalCarriers.length < MIN_CONTRIBUTORS_TO_RANK;
-
-    let rows: ProductivityRow[];
-    if (tooFewToRank) {
-      rows = scored.map((r) => ({ ...r, grade: 'medium' as const }));
-    } else {
-      // Zero-score developers stay in the table — they did real work, and
-      // dropping them would hide it — but they are graded `medium` (the
-      // non-verdict) and excluded from the cut so they cannot shift its
-      // boundaries. Grading them `low` would assert underperformance from a
-      // composite that ignores their commits entirely: the exact LOC
-      // blindness this panel exists to avoid, inverted.
-      const gradeByDeveloper = new Map(
-        gradeByTertile(signalCarriers).map((r) => [r.developer, r.grade]),
-      );
-      rows = scored.map((r) => ({
-        ...r,
-        grade: gradeByDeveloper.get(r.developer) ?? 'medium',
-      }));
-    }
 
     return {
       rows,
-      highest: tooFewToRank
-        ? null
-        : { additions: Math.max(...scored.map((r) => r.additions)) },
-      lowest: tooFewToRank
-        ? null
-        : { additions: Math.min(...scored.map((r) => r.additions)) },
-      gradeRule: GRADE_RULE,
+      highest: rateable ? { additions: Math.max(...lines) } : null,
+      lowest: rateable ? { additions: Math.min(...lines) } : null,
+      medianAdditions,
+      gradeRule: PRODUCTIVITY_RULE_TEXT,
+      commitsWithUnknownMergeStatus,
+      commitsWithoutLineChanges,
     };
   }
 
@@ -1902,7 +1848,7 @@ export class SprintHealthDetailService {
     }
     const refs = [...new Set([...refsByStory.values()].flat())];
     const [allPrs, openedInWindow] = await Promise.all([
-      this.code.listPullRequestsByRefs(tenantId, refs),
+      this.code.listPullRequestsInAnyStateByRefs(tenantId, refs),
       this.code.listPullRequestsOpenedIn(tenantId, win.from, win.to),
     ]);
     // "PRs raised": linked by title or branch, any state — read straight from
@@ -2150,24 +2096,5 @@ function bugsByPriority(
   return rows.map((priority) => ({
     priority,
     count: counts.get(priority) ?? 0,
-  }));
-}
-
-/**
- * Cuts a score-descending list into three near-equal bands: the top third
- * graded `high`, the bottom third `low`, and the rest `medium`.
- *
- * Callers must have already filtered out the too-few-to-rank case — this
- * assumes at least `MIN_CONTRIBUTORS_TO_RANK` rows.
- */
-function gradeByTertile<T extends { score: number }>(
-  sortedByScoreDesc: T[],
-): (T & { grade: ProductivityGrade })[] {
-  const n = sortedByScoreDesc.length;
-  const highBoundary = Math.floor(n / 3);
-  const lowBoundary = Math.floor((2 * n) / 3);
-  return sortedByScoreDesc.map((row, i) => ({
-    ...row,
-    grade: i < highBoundary ? 'high' : i < lowBoundary ? 'medium' : 'low',
   }));
 }

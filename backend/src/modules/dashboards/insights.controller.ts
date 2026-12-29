@@ -484,11 +484,12 @@ export class InsightsController {
     // A sprint can hold work from 25 projects; the panels answer for the
     // projects the reader has selected, not for the whole organisation.
     const scope = parseList(projects);
-    const [view, commitActivity, productivity, qualityCheck, workBreakdown] =
+    // Productivity is not here: its table names people and is admin-only, and
+    // this response is open to every role (`team-activity/productivity`).
+    const [view, commitActivity, qualityCheck, workBreakdown] =
       await Promise.all([
         this.insights.sprintHealth(id, scope),
         this.detail.commitActivity(id, scope),
-        this.detail.productivity(id, scope),
         this.detail.qualityCheck(id, scope),
         this.detail.workBreakdown(id, scope),
       ]);
@@ -498,7 +499,6 @@ export class InsightsController {
     return {
       ...view,
       commitActivity,
-      productivity,
       qualityCheck,
       workBreakdown,
       computedAt: new Date().toISOString(),

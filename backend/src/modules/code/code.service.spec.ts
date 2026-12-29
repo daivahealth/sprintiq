@@ -870,6 +870,24 @@ describe('CodeService — PR refs on repo id', () => {
     });
   });
 
+  // Sprint Health counts PRs raised and reviewed; an open PR is both.
+  it('listPullRequestsInAnyStateByRefs reads open and closed PRs too', async () => {
+    const { service, pullRequest } = setup();
+    await service.listPullRequestsInAnyStateByRefs('tenant-a', [
+      '1446771523#1',
+      '1446771523#2',
+    ]);
+    expect(pullRequest.findMany.mock.calls[0][0].where).toEqual({
+      tenantId: 'tenant-a',
+      OR: [{ repoId: '1446771523', externalNumber: { in: ['1', '2'] } }],
+    });
+    pullRequest.findMany.mockClear();
+    expect(
+      await service.listPullRequestsInAnyStateByRefs('tenant-a', []),
+    ).toEqual([]);
+    expect(pullRequest.findMany).not.toHaveBeenCalled();
+  });
+
   it('repoIdsByName returns every generation per name, tenant-scoped', async () => {
     const { service, pullRequest } = setup();
     pullRequest.findMany.mockResolvedValue([

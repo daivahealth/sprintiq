@@ -38,6 +38,7 @@ Each ADR follows: **Status · Context · Decision · Consequences · Alternative
 | [0015](0015-github-repository-identity.md) | The GitHub repository id is the identity of GitHub data | Accepted |
 | [0016](0016-github-repository-lifecycle.md) | GitHub repository lifecycle explains a missing repository | Accepted |
 | [0017](0017-sprint-metric-verification.md) | Admin-only, read-only verification of the Sprint Health commit-activity tiles | Accepted |
+| [0018](0018-sprint-productivity-loc-rating.md) | The Sprint Health productivity rating is cut from lines added (admin only) | Accepted |
 
 ## Conventions
 

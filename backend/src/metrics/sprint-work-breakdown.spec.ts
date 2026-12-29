@@ -117,7 +117,7 @@ describe('SprintHealthDetailService.workBreakdown', () => {
         truncated: false,
       }),
       branchesForCommits: jest.fn().mockResolvedValue([]),
-      listPullRequestsByRefs: jest
+      listPullRequestsInAnyStateByRefs: jest
         .fn()
         .mockResolvedValue([pr('1', 'merged'), pr('2', 'open')]),
       listPullRequestsOpenedIn: jest.fn().mockResolvedValue([]),
@@ -251,7 +251,7 @@ describe('SprintHealthDetailService.workBreakdown', () => {
         ],
         truncated: false,
       } as never);
-      code.listPullRequestsByRefs.mockResolvedValue([
+      code.listPullRequestsInAnyStateByRefs.mockResolvedValue([
         pr('1', 'merged'),
         pr('3', 'merged'),
       ] as never);

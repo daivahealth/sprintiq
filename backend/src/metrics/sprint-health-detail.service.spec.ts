@@ -172,7 +172,7 @@ describe('SprintHealthDetailService.commitActivity', () => {
         .fn()
         .mockResolvedValue({ commits: defaultCommits(), truncated: false }),
       branchesForCommits: jest.fn().mockResolvedValue([]),
-      listPullRequestsByRefs: jest.fn().mockResolvedValue([]),
+      listPullRequestsInAnyStateByRefs: jest.fn().mockResolvedValue([]),
       listPullRequestsOpenedIn: jest.fn().mockResolvedValue(defaultPrs()),
     } as unknown as jest.Mocked<CodeService>;
 
@@ -754,7 +754,7 @@ describe('SprintHealthDetailService.commitActivity', () => {
       't-other',
       expect.anything(),
     );
-    expect(code.listPullRequestsByRefs).toHaveBeenCalledWith(
+    expect(code.listPullRequestsInAnyStateByRefs).toHaveBeenCalledWith(
       't-other',
       expect.anything(),
     );
@@ -922,7 +922,9 @@ describe('SprintHealthDetailService.productivity', () => {
         truncated: false,
       }),
       branchesForCommits: jest.fn().mockResolvedValue([]),
-      listPullRequestsByRefs: jest.fn().mockResolvedValue(productivityPrs()),
+      listPullRequestsInAnyStateByRefs: jest
+        .fn()
+        .mockResolvedValue(productivityPrs()),
       listPullRequestsOpenedIn: jest.fn().mockResolvedValue([]),
     } as unknown as jest.Mocked<CodeService>;
 
@@ -970,156 +972,151 @@ describe('SprintHealthDetailService.productivity', () => {
     jest.useRealTimers();
   });
 
-  // The grade must not be a LOC proxy: this is the one rule the board's
-  // ethics hang on, and it is invisible in the rendered pill.
-  it('grades on tickets + PRs + reviews, never on LOC', async () => {
-    // dev-a: 4,000 LOC, 1 ticket, 0 PRs, 0 reviews
-    // dev-b:   100 LOC, 9 tickets, 5 PRs, 6 reviews
+  // Six committers: 4000, 800, 500, 300, 150, 100. Median (500 + 300) / 2 = 400.
+  it('rates each developer by lines added against the team median', async () => {
     const view = await service.productivity('42');
-    const byDev = new Map(view!.rows.map((r) => [r.developer, r]));
-    expect(byDev.get('dev-b')!.grade).toBe('high');
-    expect(byDev.get('dev-a')!.grade).toBe('low');
+    expect(view!.medianAdditions).toBe(400);
+    expect(
+      Object.fromEntries(view!.rows.map((r) => [r.developer, r.grade])),
+    ).toEqual({
+      'dev-a': 'high',
+      'dev-b': 'low',
+      'dev-c': 'high',
+      'dev-d': 'high',
+      'dev-e': 'medium',
+      'dev-f': 'low',
+    });
   });
 
-  it('cuts tertiles across this sprint contributors', async () => {
+  // Ordering a named table by its LOC-derived rating would make it a ranking.
+  it('lists developers A–Z by display name, never by a figure', async () => {
+    identities.attributionIndex.mockResolvedValue({
+      byLogin: new Map<string, string>(),
+      byEmail: new Map<string, string>(),
+      displayNames: new Map([
+        ['dev-a', 'Zara'],
+        ['dev-b', 'Asha'],
+      ]),
+      excluded: new Set<string>(),
+    } as never);
     const view = await service.productivity('42');
-    expect(view!.rows.map((r) => r.grade)).toEqual([
-      'high',
-      'high',
-      'medium',
-      'medium',
-      'low',
-      'low',
+    expect(view!.rows.map((r) => r.displayName)).toEqual([
+      'Asha',
+      'dev-c',
+      'dev-d',
+      'dev-e',
+      'dev-f',
+      'Zara',
     ]);
   });
 
-  it('publishes the rule it graded by', async () => {
+  it('publishes the rule it rated by', async () => {
     const view = await service.productivity('42');
-    expect(view!.gradeRule).toContain('not lines of code');
+    expect(view!.gradeRule).toContain('1.25');
+    expect(view!.gradeRule).toContain('0.4');
+    expect(view!.gradeRule).toContain('appraisal');
   });
 
-  it('reports highest and lowest LOC contributors', async () => {
+  it('reports the highest and lowest cards as bare figures', async () => {
     const view = await service.productivity('42');
     expect(view!.highest).toEqual({ additions: 4000 });
     expect(view!.lowest).toEqual({ additions: 100 });
   });
 
-  // Bots and deprovisioned accounts never become a ROW — this is the one
-  // board that publishes an attributed per-developer grade, and Dependabot
-  // raising a pile of PRs must not let it land in the top tertile right next
-  // to the humans it's graded against.
-  it('excludes bots and deprovisioned accounts from the table entirely', async () => {
-    const botPrs = Array.from({ length: 20 }, (_, i) => ({
-      repoFullName: 'org/act-api',
-      repoId: '7001',
-      externalNumber: `bot-${i}`,
-      authorLogin: 'dependabot[bot]',
-      state: 'open',
-      openedAt: new Date('2026-08-26T00:00:00.000Z'),
-      firstReviewAt: null,
-      mergedAt: null,
-    }));
-    code.listPullRequestsByRefs.mockResolvedValue([
-      ...productivityPrs(),
-      ...botPrs,
-    ] as unknown as PullRequest[]);
-
+  it('excludes bots from the table, the median and the cards', async () => {
+    code.listCommitsPage.mockResolvedValue({
+      commits: [
+        ...productivityCommits(),
+        {
+          ...productivityCommits()[0],
+          sha: 'sha-bot',
+          authorLogin: 'dependabot[bot]',
+          additions: 90000,
+        },
+      ] as never,
+      truncated: false,
+    });
     const view = await service.productivity('42');
-
-    expect(view!.rows.some((r) => r.developer === 'dependabot[bot]')).toBe(
-      false,
-    );
-    // The tertile cut is unaffected — same 6 rows as the base fixture, not 7.
     expect(view!.rows).toHaveLength(6);
+    expect(view!.medianAdditions).toBe(400);
+    expect(view!.highest).toEqual({ additions: 4000 });
   });
 
-  // One contributor cannot be a tertile. Grading them "high" or "low" would
-  // be a verdict drawn from a distribution of one.
-  it('grades everyone medium when there are too few contributors to rank', async () => {
-    // Only dev-a and dev-b carry any signal — 2 contributors, not a tertile.
-    const onlyAB = (developer: string) =>
-      developer === 'dev-a' || developer === 'dev-b';
+  it('leaves merge commits out of the lines, and counts those it cannot tell', async () => {
     code.listCommitsPage.mockResolvedValue({
-      commits: productivityCommits().filter((c) =>
-        onlyAB(c.authorLogin),
-      ) as unknown as Awaited<
-        ReturnType<CodeService['listCommitsPage']>
-      >['commits'],
+      commits: [
+        ...productivityCommits().map((c, i) => ({
+          ...c,
+          parentCount: i < 2 ? null : 1,
+        })),
+        {
+          ...productivityCommits()[1],
+          sha: 'sha-merge',
+          additions: 50000,
+          parentCount: 2,
+        },
+      ] as never,
       truncated: false,
     });
-    code.listPullRequestsByRefs.mockResolvedValue(
-      productivityPrs().filter((pr) =>
-        onlyAB(pr.authorLogin),
-      ) as unknown as PullRequest[],
-    );
-    prisma.prReview.findMany.mockResolvedValue(
-      productivityReviews().filter((r) => onlyAB(r.reviewerLogin)),
-    );
-    prisma.issueStatusHistory.findMany.mockResolvedValue(
-      productivityTransitions().filter((t) => onlyAB(t.authorLogin)),
-    );
-    identities.jiraAssigneeIndex.mockResolvedValue({
-      byDeveloper: new Map(
-        [...productivityJiraIndex().byDeveloper].filter(([dev]) => onlyAB(dev)),
-      ),
-      assignees: { observed: 2, matched: 2, unmatched: 0 },
-    });
-
     const view = await service.productivity('42');
-    expect(view!.rows.every((r) => r.grade === 'medium')).toBe(true);
-    expect(view!.highest).toBeNull();
+    expect(view!.rows.find((r) => r.developer === 'dev-b')!.additions).toBe(
+      100,
+    );
+    expect(view!.commitsWithUnknownMergeStatus).toBe(2);
   });
 
-  // A commit-only developer did real work, but not the kind this composite
-  // counts. They must not (a) pad the contributor count past the
-  // rankable threshold on someone else's behalf, or (b) be graded "low" for
-  // a signal the composite never looked at — that is the LOC blindness this
-  // panel exists to avoid, inverted.
-  it('grades everyone medium when only one contributor carries any signal — two more commit only', async () => {
-    const signalDev = 'dev-b'; // ticketsWorked 9, prsRaised 5, reviews 6
-    const commitOnly = ['dev-c', 'dev-d']; // score 0: commits, nothing else
-    const included = new Set([signalDev, ...commitOnly]);
-
+  it('counts commits whose line changes were never recorded', async () => {
     code.listCommitsPage.mockResolvedValue({
-      commits: productivityCommits().filter((c) =>
-        included.has(c.authorLogin),
-      ) as unknown as Awaited<
-        ReturnType<CodeService['listCommitsPage']>
-      >['commits'],
+      commits: productivityCommits().map((c, i) =>
+        i === 0 ? { ...c, additions: 0 } : c,
+      ) as never,
       truncated: false,
     });
-    code.listPullRequestsByRefs.mockResolvedValue(
-      productivityPrs().filter(
-        (pr) => pr.authorLogin === signalDev,
-      ) as unknown as PullRequest[],
-    );
-    prisma.prReview.findMany.mockResolvedValue(
-      productivityReviews().filter((r) => r.reviewerLogin === signalDev),
-    );
-    prisma.issueStatusHistory.findMany.mockResolvedValue(
-      productivityTransitions().filter((t) => t.authorLogin === signalDev),
-    );
-    identities.jiraAssigneeIndex.mockResolvedValue({
-      byDeveloper: new Map(
-        [...productivityJiraIndex().byDeveloper].filter(
-          ([dev]) => dev === signalDev,
-        ),
-      ),
-      assignees: { observed: 1, matched: 1, unmatched: 0 },
-    });
-
     const view = await service.productivity('42');
+    expect(view!.commitsWithoutLineChanges).toBe(1);
+  });
 
-    // 3 rows in the table (commit-only developers are shown, not dropped)...
-    expect(view!.rows).toHaveLength(3);
-    // ...but the real n for ranking is 1, so nobody is ranked at all.
-    expect(view!.rows.every((r) => r.grade === 'medium')).toBe(true);
+  // Reviewing is work the rating cannot see, so it is not called "low".
+  it('leaves a developer with no commits unrated and out of the median and cards', async () => {
+    code.listCommitsPage.mockResolvedValue({
+      commits: productivityCommits().filter(
+        (c) => c.authorLogin !== 'dev-b',
+      ) as never,
+      truncated: false,
+    });
+    const view = await service.productivity('42');
+    const reviewer = view!.rows.find((r) => r.developer === 'dev-b')!;
+    expect(reviewer).toMatchObject({ commits: 0, prsReviewed: 6, grade: null });
+    expect(view!.medianAdditions).toBe(500);
+    expect(view!.lowest).toEqual({ additions: 150 });
+  });
+
+  it('rates nobody, and shows no cards, with fewer than three committers', async () => {
+    code.listCommitsPage.mockResolvedValue({
+      commits: productivityCommits().slice(0, 2) as never,
+      truncated: false,
+    });
+    const view = await service.productivity('42');
+    expect(view!.rows).toHaveLength(6);
+    expect(view!.rows.every((r) => r.grade === null)).toBe(true);
+    expect(view).toMatchObject({
+      medianAdditions: null,
+      highest: null,
+      lowest: null,
+    });
+  });
+
+  it('rates nobody, and shows no cards, when the median is zero', async () => {
+    code.listCommitsPage.mockResolvedValue({
+      commits: productivityCommits().map((c, i) =>
+        i === 0 ? c : { ...c, additions: 0, deletions: 5 },
+      ) as never,
+      truncated: false,
+    });
+    const view = await service.productivity('42');
+    expect(view!.rows.every((r) => r.grade === null)).toBe(true);
     expect(view!.highest).toBeNull();
     expect(view!.lowest).toBeNull();
-    // The commit-only developers' real LOC work is still on the table.
-    const byDev = new Map(view!.rows.map((r) => [r.developer, r]));
-    expect(byDev.get('dev-c')!.additions).toBe(500);
-    expect(byDev.get('dev-d')!.additions).toBe(800);
   });
 
   // Same isolation boundary as `commitActivity`: every downstream read is
@@ -1152,7 +1149,7 @@ describe('SprintHealthDetailService.productivity', () => {
     );
     expect(identities.attributionIndex).toHaveBeenCalledWith('t-other');
     expect(identities.jiraAssigneeIndex).toHaveBeenCalledWith('t-other');
-    expect(code.listPullRequestsByRefs).toHaveBeenCalledWith(
+    expect(code.listPullRequestsInAnyStateByRefs).toHaveBeenCalledWith(
       't-other',
       expect.anything(),
     );
@@ -1182,7 +1179,7 @@ describe('SprintHealthDetailService.productivity', () => {
     expect(view).toBeNull();
     expect(planning.listItemsForSprint).not.toHaveBeenCalled();
     expect(code.listCommitsPage).not.toHaveBeenCalled();
-    expect(code.listPullRequestsByRefs).not.toHaveBeenCalled();
+    expect(code.listPullRequestsInAnyStateByRefs).not.toHaveBeenCalled();
     expect(prisma.prReview.findMany).not.toHaveBeenCalled();
     expect(prisma.issueStatusHistory.findMany).not.toHaveBeenCalled();
   });

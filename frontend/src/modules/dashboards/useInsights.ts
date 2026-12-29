@@ -6,6 +6,7 @@ import {
 } from '@tanstack/react-query';
 import { api } from '../../lib/api/client';
 import type { Scope } from '../../lib/scope';
+import { useAuthStore } from '../../lib/stores/auth-store';
 import { rangeParams, type ActivityRange } from './activity-range';
 import type { DeveloperRoleValue } from './developer-role';
 import type { TrendMonth } from './monthly-trend';
@@ -673,16 +674,20 @@ export interface ProductivityRow {
   commits: number;
   prsRaised: number;
   prsReviewed: number;
-  score: number;
-  grade: ProductivityGrade;
+  /** `null` when there is nothing to rate. */
+  grade: ProductivityGrade | null;
 }
 
 export interface ProductivityView {
-  /** Sorted by `score` descending. */
-  rows: ProductivityRow[];
+  /** A–Z by display name. `null` for anyone but an admin (ADR-0018). */
+  rows: ProductivityRow[] | null;
   highest: { additions: number } | null;
   lowest: { additions: number } | null;
+  medianAdditions: number | null;
+  /** The rule the rating is cut by — displayed with the table. */
   gradeRule: string;
+  commitsWithUnknownMergeStatus: number;
+  commitsWithoutLineChanges: number;
 }
 
 export interface QualityCheckView {
@@ -816,7 +821,6 @@ export function useSprintHealth(sprint: string | null, projects: string[] = []) 
       api.get<
         SprintHealthView & {
           commitActivity: CommitActivityView | null;
-          productivity: ProductivityView | null;
           qualityCheck: QualityCheckView | null;
           /** Missing from an older API; null when the sprint can't be resolved. */
           workBreakdown?: SprintWorkBreakdownView | null;
@@ -827,6 +831,27 @@ export function useSprintHealth(sprint: string | null, projects: string[] = []) 
           projectsParam(projects),
       ),
     enabled: Boolean(sprint),
+  });
+}
+
+/**
+ * The highest/lowest contributor cards and, for admins, the rated developer
+ * table. Every admin read is audit-logged, so it is not refetched merely
+ * because the window regained focus. The role is part of the key so a table
+ * cached for an admin is never served to whoever signs in next.
+ */
+export function useSprintProductivity(sprint: string, projects: string[]) {
+  const isAdmin = useAuthStore((s) => s.user?.roles.includes('admin') ?? false);
+  return useQuery({
+    queryKey: ['sprint-productivity', sprint, projects.join(','), isAdmin],
+    refetchOnWindowFocus: false,
+    queryFn: () => {
+      const params = new URLSearchParams({ sprintId: sprint });
+      if (projects.length > 0) params.set('projectId', projects.join(','));
+      return api.get<ProductivityView & { computedAt: string }>(
+        `/api/team-activity/productivity?${params.toString()}`,
+      );
+    },
   });
 }
 
