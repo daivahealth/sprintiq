@@ -145,36 +145,39 @@ function RunReport({ run }: { run: VerificationRun }) {
       {run.error && <p className="mb-3 text-sm text-danger-fg">{run.error}</p>}
 
       {summary && (
-        <table className="w-full text-sm">
-          <thead>
-            <TableHeadRow>
-              <th className="py-2 text-left">Metric</th>
-              <th className="text-right"><Explained text="SprintIQ" help={COLUMN_HELP.sprintiq} align="end" /></th>
-              <th className="text-right"><Explained text="Jira/GitHub" help={COLUMN_HELP.source} align="end" /></th>
-              <th className="text-right"><Explained text="Difference" help={COLUMN_HELP.difference} align="end" /></th>
-              <th className="text-left pl-4"><Explained text="Basis" help={COLUMN_HELP.basis} align="end" /></th>
-              <th className="text-left"><Explained text="Complete" help={COLUMN_HELP.complete} align="end" /></th>
-            </TableHeadRow>
-          </thead>
-          <tbody>
-            {summary.metrics.map((m) => (
-              <TableBodyRow key={m.metric} hoverable={false}>
-                <td className="py-2 text-fg">
-                  <Explained text={METRIC_LABEL[m.metric]} help={metricHelp(m.metric)} />
-                </td>
-                <td className="text-right tabular-nums">{formatValue(m.sprintiq)}</td>
-                <td className="text-right tabular-nums">{formatValue(m.source)}</td>
-                <td className="text-right tabular-nums">{formatDelta(m)}</td>
-                <td className="pl-4 text-fg-muted">
-                  <Explained text={BASIS_LABEL[m.basis]} help={BASIS_HELP[m.basis]} align="end" />
-                </td>
-                <td className={m.complete ? 'text-fg-muted' : 'text-warning-fg'}>
-                  {m.complete ? 'Yes' : 'Partly read'}
-                </td>
-              </TableBodyRow>
-            ))}
-          </tbody>
-        </table>
+        // Scrolls on phones only: a scroll box would cut off the tooltips.
+        <div className="max-sm:overflow-x-auto">
+          <table className="w-full text-sm max-sm:min-w-[32rem]">
+            <thead>
+              <TableHeadRow>
+                <th className="py-2 text-left">Metric</th>
+                <th className="text-right"><Explained text="SprintIQ" help={COLUMN_HELP.sprintiq} align="end" /></th>
+                <th className="text-right"><Explained text="Jira/GitHub" help={COLUMN_HELP.source} align="end" /></th>
+                <th className="text-right"><Explained text="Difference" help={COLUMN_HELP.difference} align="end" /></th>
+                <th className="text-left pl-4"><Explained text="Basis" help={COLUMN_HELP.basis} align="end" /></th>
+                <th className="text-left"><Explained text="Complete" help={COLUMN_HELP.complete} align="end" /></th>
+              </TableHeadRow>
+            </thead>
+            <tbody>
+              {summary.metrics.map((m) => (
+                <TableBodyRow key={m.metric} hoverable={false}>
+                  <td className="py-2 text-fg">
+                    <Explained text={METRIC_LABEL[m.metric]} help={metricHelp(m.metric)} />
+                  </td>
+                  <td className="text-right tabular-nums">{formatValue(m.sprintiq)}</td>
+                  <td className="text-right tabular-nums">{formatValue(m.source)}</td>
+                  <td className="text-right tabular-nums">{formatDelta(m)}</td>
+                  <td className="pl-4 text-fg-muted">
+                    <Explained text={BASIS_LABEL[m.basis]} help={BASIS_HELP[m.basis]} align="end" />
+                  </td>
+                  <td className={m.complete ? 'text-fg-muted' : 'text-warning-fg'}>
+                    {m.complete ? 'Yes' : 'Partly read'}
+                  </td>
+                </TableBodyRow>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       {summary && (summary.unmapped.github > 0 || summary.unmapped.jira > 0) && (
         <p className="mt-2 text-xs text-fg-subtle">
