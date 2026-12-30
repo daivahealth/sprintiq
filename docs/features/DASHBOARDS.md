@@ -196,7 +196,7 @@ The five panels are deliberately independent, not one query fanned out client-si
 
 **What counts as a discrepancy.** A change made on GitHub or in Jira after SprintIQ last synced that repository or Jira (less 10 minutes) is "newer than the last sync", not an error, and so is a person counted only through such records. A repository that was only partly read, or is no longer collected, makes its own records "could not be checked" and leaves the others judged. An uncollected merge commit is flagged against who committed, never against the commit count. If SprintIQ's own commit read hit its limit, the run says so and is not called complete.
 
-**How long it takes.** Minutes, because it reads every collected repository. When GitHub throttles it for up to two minutes it waits and carries on; past that, or out of time or quota, it finishes as Incomplete and says why.
+**How long it takes.** Minutes, because it reads every collected repository. PRs come from each repository's own list, newest first and ten repositories a request, stopping at the first PR older than the sprint; a repository whose list cannot be read is named under "Not fully read", and the PR figures are then shown as partly read. (Until 2026-12-30 they came from one org-wide search, which GitHub caps at 1,000 results a query and throttled.) When GitHub throttles it for up to two minutes it waits and carries on; past that, or out of time or quota, it finishes as Incomplete and says why.
 
 **What it does not do.** It never changes a tile, a stored row or a source record; fixes go through the existing repair jobs. Other roles see nothing new on the board. A run names no one in what it stores: it keeps evidence refs (a commit, PR, issue key, or an unmapped Jira account id) and cause codes.
 
