@@ -171,7 +171,7 @@ export function verifyControl(
     return {
       label: 'Verifying…',
       running: true,
-      note: `${stage}. This usually takes 8–15 minutes. You can leave this page.`,
+      note: `${stage}. This usually takes 5–15 minutes. You can leave this page.`,
     };
   }
   const last = runs[0];
