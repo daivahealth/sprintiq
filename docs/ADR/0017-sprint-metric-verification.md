@@ -43,3 +43,12 @@ The only existing check against the sources is the admin "Verify against GitHub"
 - **Copy Jira and GitHub records into SprintIQ for the comparison.** Rejected: duplicates operational data the plan was asked not to store; identifiers and cause codes are enough, and details are fetched on demand.
 - **A separate verification service, queue or database.** Rejected under ADR-0001; a queued row claimed by a worker cron needs no new infrastructure.
 - **Make Dev Status mandatory.** Rejected until its proof of concept passes; it is an internal API with no published contract.
+
+## Amendment 2026-12-30: started from the board, no separate page
+
+**Decided 2026-12-30:** the Verification page is removed. An admin starts a run with a **Verify** button under the Code Commit Activity tiles, for the sprint and projects on the board, and opens its results in the same place.
+
+- The run is unchanged: a stored row executed on a worker. The button reads its state from that row, so moving between pages, reloading or signing in elsewhere neither stops nor resets it.
+- Still admins only. Other roles see no button and send no request. An admin opening the board now lists that sprint's runs, so that view is audit-logged as a list.
+- The button says that a run is in progress or when the last one was, never how it went; the outcome appears only after "View results". A result shown on the board itself is still a board badge and still needs the decision taken again.
+- The board offers ongoing sprints only, so the app no longer verifies closed sprints or shows their runs. The API still does, and the runs are kept for the same 730 days.
