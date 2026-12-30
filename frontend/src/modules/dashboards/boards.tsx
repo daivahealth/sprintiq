@@ -10,6 +10,7 @@ import { dayWithYearLabel } from './chart-axes';
 import { sprintLabel, useOngoingSprintSelection } from './ongoing-sprint';
 import { CheckInGrid } from './sprint-health/CheckInGrid';
 import { CommitActivityTiles } from './sprint-health/CommitActivityTiles';
+import { SprintVerification } from './sprint-health/SprintVerification';
 import { ListPager, ListSearch, usePagedList } from './sprint-health/ListPager';
 import { ProductivityPanel } from './sprint-health/ProductivityPanel';
 import { QualityCheckPanel } from './sprint-health/QualityCheckPanel';
@@ -306,7 +307,14 @@ export function SprintHealthBoard() {
               to a quiet note rather than a crash that takes the rest of the
               board with it. */}
           {d.commitActivity ? (
-            <CommitActivityTiles data={d.commitActivity} />
+            <div className="space-y-3">
+              <CommitActivityTiles data={d.commitActivity} />
+              {/* Admins only; its own query, so it can't blank the board. */}
+              <SprintVerification
+                sprint={d.sprint.externalId}
+                projects={scope.projects}
+              />
+            </div>
           ) : (
             <PanelUnavailable label="Commit activity" />
           )}

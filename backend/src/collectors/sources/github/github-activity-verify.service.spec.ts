@@ -609,6 +609,25 @@ describe('GithubActivityVerifyService.verifySprint', () => {
         },
       },
     });
+  /** One repository's answer to the batched PR-list query (alias `r0`). */
+  const pulls = (nodes: unknown[], endCursor?: string) =>
+    ok({ r0: pullList(nodes, endCursor) });
+  const pullList = (nodes: unknown[], endCursor?: string) => ({
+    pullRequests: {
+      pageInfo: { hasNextPage: Boolean(endCursor), endCursor },
+      nodes,
+    },
+  });
+  const noBranches: Handler = () =>
+    ok({ repository: { refs: { pageInfo: {}, nodes: [] } } });
+  const noCommits: Handler = (vars) => {
+    const out: Record<string, unknown> = {};
+    for (let i = 0; vars[`n${i}`]; i++) {
+      out[`p${i}`] = { commits: { nodes: [] } };
+    }
+    return ok({ repository: out });
+  };
+  const sprint = { tenantId: 't1', from: FROM, to: TO };
   const pull = (number: number, createdAt: string, reviewedAt?: string) => ({
     __typename: 'PullRequest',
     number,
@@ -645,13 +664,7 @@ describe('GithubActivityVerifyService.verifySprint', () => {
         });
       },
       SprintPulls: () =>
-        ok({
-          search: {
-            issueCount: 1,
-            pageInfo: { hasNextPage: false },
-            nodes: [pull(7, '2026-10-02T00:00:00Z', '2026-10-02T05:00:00Z')],
-          },
-        }),
+        pulls([pull(7, '2026-10-02T00:00:00Z', '2026-10-02T05:00:00Z')]),
       PullCommits: () => ok({ repository: { p0: { commits: { nodes: [] } } } }),
     });
 
@@ -677,57 +690,154 @@ describe('GithubActivityVerifyService.verifySprint', () => {
     expect(snap.unverified).toEqual([]);
   });
 
-  it('halves a PR search window that exceeds GitHub’s 1,000-result cap', async () => {
-    const queries: string[] = [];
+  it('pages a repository’s PRs newest first and stops at the window’s start', async () => {
+    const cursors: unknown[] = [];
+    let asked = '';
     const { service } = build({
-      Tips: () => ok({ repository: { refs: { pageInfo: {}, nodes: [] } } }),
-      SprintPulls: (vars) => {
-        const q = String(vars.q);
-        queries.push(q);
-        // The whole window is too big; each half fits.
-        const whole = q.includes(
-          `created:${searchStamp(FROM)}..${searchStamp(TO)}`,
-        );
-        return ok({
-          search: {
-            issueCount: whole ? 1500 : 1,
-            pageInfo: { hasNextPage: false },
-            nodes: whole ? [] : [pull(queries.length, '2026-10-10T00:00:00Z')],
-          },
-        });
+      Tips: noBranches,
+      PullCommits: noCommits,
+      SprintPulls: (vars, query) => {
+        asked = query;
+        cursors.push(vars.c0);
+        // Every page claims another: only the dates may end the read.
+        return vars.c0 === null
+          ? pulls(
+              [
+                pull(9, '2026-10-29T00:00:00Z'), // opened after the window
+                pull(8, '2026-10-20T00:00:00Z'),
+              ],
+              'page2',
+            )
+          : pulls(
+              [
+                pull(7, '2026-10-01T00:00:00Z'), // exactly at the start
+                pull(6, '2026-09-30T23:59:59Z'), // before it
+              ],
+              'page3',
+            );
       },
-      PullCommits: () =>
-        ok({
-          repository: {
-            p0: { commits: { nodes: [] } },
-            p1: { commits: { nodes: [] } },
-          },
-        }),
     });
-
-    const snap = await service.verifySprint({
-      tenantId: 't1',
-      from: FROM,
-      to: TO,
-    });
-
-    expect(queries).toHaveLength(3);
-    expect(snap.pullRequests).toHaveLength(2);
+    const snap = await service.verifySprint(sprint);
+    expect(asked).toContain('orderBy: { field: CREATED_AT, direction: DESC }');
+    expect(asked).not.toContain('search(');
+    expect(cursors).toEqual([null, 'page2']);
+    expect(snap.pullRequests.map((p) => p.number)).toEqual(['8', '7']);
     expect(snap.unverified).toEqual([]);
+  });
+
+  it('asks several repositories in one request and pages only the busy one', async () => {
+    const asked: string[][] = [];
+    const { service } = build(
+      {
+        Tips: noBranches,
+        PullCommits: noCommits,
+        SprintPulls: (vars) => {
+          const names: string[] = [];
+          const out: Record<string, unknown> = {};
+          for (let i = 0; vars[`n${i}`]; i++) {
+            const name = String(vars[`n${i}`]);
+            names.push(name);
+            const first = vars[`c${i}`] === null;
+            out[`r${i}`] =
+              name === 'busy'
+                ? pullList(
+                    [
+                      {
+                        ...pull(first ? 2 : 1, '2026-10-10T00:00:00Z'),
+                        repository: { nameWithOwner: 'acme/busy' },
+                      },
+                    ],
+                    first ? 'next' : undefined,
+                  )
+                : pullList([]);
+          }
+          asked.push(names);
+          return ok(out);
+        },
+      },
+      ['acme/api', 'acme/busy', 'acme/quiet'],
+    );
+    const snap = await service.verifySprint(sprint);
+    expect(asked).toEqual([['api', 'busy', 'quiet'], ['busy']]);
+    expect(
+      snap.pullRequests.map((p) => `${p.repoFullName}#${p.number}`),
+    ).toEqual(['acme/busy#2', 'acme/busy#1']);
+    expect(snap.unverified).toEqual([]);
+  });
+
+  it('splits a batch GitHub cannot serve, and names only the repository that fails', async () => {
+    const { service } = build(
+      {
+        Tips: noBranches,
+        PullCommits: noCommits,
+        SprintPulls: (vars) => {
+          const names = [vars.n0, vars.n1, vars.n2].filter(Boolean);
+          if (names.includes('bad')) {
+            return { erroredPaths: new Set(), tooComplex: true };
+          }
+          return ok(
+            Object.fromEntries(names.map((_, i) => [`r${i}`, pullList([])])),
+          );
+        },
+      },
+      ['acme/api', 'acme/bad', 'acme/web'],
+    );
+    const snap = await service.verifySprint(sprint);
+    expect(snap.unverified).toEqual([
+      expect.objectContaining({
+        kind: 'pull_requests',
+        repoFullName: 'acme/bad',
+        reason: 'too_complex',
+      }),
+    ]);
+  });
+
+  it('never reads an errored or missing repository as having no PRs', async () => {
+    const { service } = build(
+      {
+        Tips: noBranches,
+        PullCommits: noCommits,
+        SprintPulls: () => ({
+          data: {
+            r0: { pullRequests: { pageInfo: {}, nodes: [null] } },
+            r1: null,
+          },
+          erroredPaths: new Set(['r0.pullRequests.nodes.0']),
+        }),
+      },
+      ['acme/api', 'acme/gone'],
+    );
+    const snap = await service.verifySprint(sprint);
+    expect(
+      snap.unverified.map((u) => [u.kind, u.repoFullName, u.reason]),
+    ).toEqual([
+      ['pull_requests', 'acme/api', 'failed'],
+      ['pull_requests', 'acme/gone', 'not_found'],
+    ]);
+  });
+
+  it('files a renamed repository’s PRs under the name SprintIQ collects', async () => {
+    const { service } = build({
+      Tips: noBranches,
+      PullCommits: noCommits,
+      RepoNames: () => ok({ r0: { nameWithOwner: 'acme/api-new' } }),
+      SprintPulls: () =>
+        pulls([
+          {
+            ...pull(3, '2026-10-10T00:00:00Z'),
+            repository: { nameWithOwner: 'acme/api-new' },
+          },
+        ]),
+    });
+    const snap = await service.verifySprint(sprint);
+    expect(snap.pullRequests[0].repoFullName).toBe('acme/api');
   });
 
   it('repeats a call dropped in transit once, and reads the whole message', async () => {
     let calls = 0;
     const { service } = build({
       Tips: tips,
-      SprintPulls: () =>
-        ok({
-          search: {
-            issueCount: 0,
-            pageInfo: { hasNextPage: false },
-            nodes: [],
-          },
-        }),
+      SprintPulls: () => pulls([]),
       Histories: () => {
         calls += 1;
         return calls === 1
@@ -791,8 +901,7 @@ describe('GithubActivityVerifyService.verifySprint', () => {
               },
             },
           }),
-        SprintPulls: () =>
-          ok({ search: { issueCount: 0, pageInfo: {}, nodes: [] } }),
+        SprintPulls: () => pulls([]),
         Histories: (vars) => {
           const out: Record<string, unknown> = {};
           for (let i = 0; vars[`q${i}`]; i++) {
@@ -839,14 +948,7 @@ describe('GithubActivityVerifyService.verifySprint', () => {
           ? { erroredPaths: new Set(), rateLimitedUntil: new Date() }
           : ok({ repository: { refs: { pageInfo: {}, nodes: [] } } });
       },
-      SprintPulls: () =>
-        ok({
-          search: {
-            issueCount: 0,
-            pageInfo: { hasNextPage: false },
-            nodes: [],
-          },
-        }),
+      SprintPulls: () => pulls([]),
     });
     const snap = await service.verifySprint({
       tenantId: 't1',
@@ -875,21 +977,15 @@ describe('GithubActivityVerifyService.verifySprint', () => {
           },
         }),
       SprintPulls: () =>
-        ok({
-          search: {
-            issueCount: 2,
-            pageInfo: { hasNextPage: false },
-            nodes: [
-              {
-                ...pull(1, '2026-10-02T00:00:00Z'),
-                headRefName: 'ACT-1-login',
-                headRefOid: 'a1',
-              },
-              // Same head commit, but on a branch that was not read.
-              { ...pull(2, '2026-10-02T00:00:00Z'), headRefOid: 'a1' },
-            ],
+        pulls([
+          {
+            ...pull(1, '2026-10-02T00:00:00Z'),
+            headRefName: 'ACT-1-login',
+            headRefOid: 'a1',
           },
-        }),
+          // Same head commit, but on a branch that was not read.
+          { ...pull(2, '2026-10-02T00:00:00Z'), headRefOid: 'a1' },
+        ]),
       PullCommits: (vars, query) => {
         asked.push(vars.n0, vars.n1);
         expect(query).not.toContain('additions');
@@ -907,14 +1003,7 @@ describe('GithubActivityVerifyService.verifySprint', () => {
         rateLimitedUntil: new Date(),
         forbidden: true,
       }),
-      SprintPulls: () =>
-        ok({
-          search: {
-            issueCount: 0,
-            pageInfo: { hasNextPage: false },
-            nodes: [],
-          },
-        }),
+      SprintPulls: () => pulls([]),
     });
     const snap = await service.verifySprint({
       tenantId: 't1',
@@ -938,7 +1027,7 @@ describe('GithubActivityVerifyService.verifySprint', () => {
     expect(snap.unverified[0].detail).toContain('SPRINT_VERIFY_TIME_BUDGET_MS');
   });
 
-  it('reports a search it could not complete instead of an empty answer', async () => {
+  it('reports a PR list it could not read instead of an empty answer', async () => {
     const { service } = build({
       Tips: () => ok({ repository: { refs: { pageInfo: {}, nodes: [] } } }),
       SprintPulls: () => ({

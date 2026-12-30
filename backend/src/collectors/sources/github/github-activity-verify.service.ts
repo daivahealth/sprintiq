@@ -211,7 +211,6 @@ export interface SprintGithubSnapshot {
     reposScanned: string[];
     branchesScanned: number;
     branchesSkippedInactive: number;
-    pullRequestsOutsideCollectedRepos: number;
     /**
      * Repo → the instant SprintIQ has read it up to: its last successful
      * sync, or null while it is still backfilling. Not the "collected
@@ -254,9 +253,6 @@ export function sprintVerifyTimeBudgetMs(): number {
 const SPRINT_TIMEOUT_DETAIL =
   'The verification ran out of time (SPRINT_VERIFY_TIME_BUDGET_MS) before GitHub was fully read.';
 
-/** Below this, a search window that still exceeds GitHub's cap is reported, not split. */
-const MIN_SEARCH_SPAN_MS = 60 * 60 * 1000;
-
 /** Branch-history slots per query. ADR-0008: latency, not points, is the ceiling. */
 const HISTORY_BATCH = 10;
 const HISTORY_PAGE = 50;
@@ -273,8 +269,9 @@ const PR_COMMITS_MAX_PAGES = 5;
 const SEARCH_PAGE = 25;
 /** GitHub search never returns more than 1,000 results for one query. */
 const SEARCH_CEILING = 1000;
-/** The sprint search asks for few fields, so its pages can be larger. */
-const SPRINT_SEARCH_PAGE = 50;
+/** Repositories per PR-list request, and PRs per page of each list. */
+const SPRINT_PULLS_BATCH = 10;
+const SPRINT_PULLS_PAGE = 50;
 /**
  * GitHub's secondary limits lift within a minute or two. A background run waits
  * those out; a longer limit is the hourly budget, and stops the run.
@@ -326,6 +323,8 @@ const COMMIT_FIELDS = `
   parents { totalCount }
   author { name email user { login } }`;
 
+const SPRINT_PULL_FIELDS = `number repository { nameWithOwner } title state createdAt mergedAt closedAt updatedAt headRefName headRefOid author { login } reviews(first: 1, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) { nodes { submittedAt } }`;
+
 interface CommitNode {
   oid?: string;
   message?: string;
@@ -371,6 +370,18 @@ interface PrNode {
       author?: { __typename?: string; login?: string } | null;
     } | null)[];
   };
+}
+
+/** One page of a repository's own PR list. */
+interface PullConnection {
+  pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+  nodes?: (PrNode | null)[];
+}
+
+/** A repository whose PR list is still being read, and where to read on. */
+interface PullSlot {
+  repo: string;
+  cursor?: string;
 }
 
 interface SearchData {
@@ -989,52 +1000,30 @@ query Lookup($owner: String!, $name: String!, ${chunk.map((_, j) => `$o${j}: Git
       }
       return tokens.get(ref) ?? '';
     };
-    const owners = new Map<string, string>();
-    for (const repo of repos.keys()) {
-      const owner = repo.split('/')[0];
-      if (owner && !owners.has(owner)) owners.set(owner, repo);
-    }
     const { toCollected, renamed } = await this.currentNames(
       repos,
       tokenFor,
       state,
     );
 
-    // ---- PRs opened in the window, org-wide ------------------------------
+    // ---- PRs opened in the window, repository by repository ---------------
     const pullRequests = new Map<string, SprintVerifiedPull>();
     const heads = new Map<string, string | undefined>();
-    let prsOutside = 0;
-    for (const [owner, repo] of owners) {
-      if (!OWNER_PATTERN.test(owner)) continue;
-      const token = await tokenFor(repo);
-      if (!token) {
-        unverified.push({
-          kind: 'pull_requests',
-          reason: 'no_token',
-          detail: `No token is stored for ${owner}'s repositories.`,
-        });
-        continue;
-      }
-      const nodes = await this.searchPullsOpenedIn(
-        token,
-        owner,
-        input.from,
-        input.to,
-        state,
-        unverified,
-      );
-      for (const node of nodes) {
+    await this.readPullsOpenedIn(
+      [...repos.keys()].sort(),
+      tokenFor,
+      input.from,
+      input.to,
+      state,
+      unverified,
+      (node) => {
         const pr = toSprintPull(node);
-        if (!pr) continue;
+        if (!pr) return;
         pr.repoFullName = toCollected(pr.repoFullName);
-        if (!repos.has(pr.repoFullName)) {
-          prsOutside += 1;
-          continue;
-        }
         pullRequests.set(`${pr.repoFullName}#${pr.number}`, pr); // live GitHub compare: current generation only (ADR-0015)
         heads.set(`${pr.repoFullName}#${pr.number}`, node.headRefOid); // live GitHub compare: current generation only (ADR-0015)
-      }
-    }
+      },
+    );
 
     const pullsReadMs = Date.now() - started;
 
@@ -1137,7 +1126,6 @@ query Lookup($owner: String!, $name: String!, ${chunk.map((_, j) => `$o${j}: Git
         reposScanned: scanned.sort(),
         branchesScanned,
         branchesSkippedInactive,
-        pullRequestsOutsideCollectedRepos: prsOutside,
         syncedThrough: Object.fromEntries(
           [...repos.entries()].map(([repo, c]) => [repo, syncedThrough(c)]),
         ),
@@ -1452,90 +1440,157 @@ query Search($q: String!, $after: String${withReviews ? ', $login: String!' : ''
   }
 
   /**
-   * Every PR opened in [from, to] in one organisation, with its first review.
-   * GitHub search stops at 1,000 results, so a window that matches more is
-   * halved until each half fits; a window under an hour that still does not
-   * fit is read as far as the cap allows and reported as truncated.
+   * Every PR opened in `[from, to]` in the given repositories, read from each
+   * repository's own list, newest first, until one older than the window.
+   * GitHub's search would answer the same question org-wide, but it stops at
+   * 1,000 results a query and throttles after a few dozen pages, so a sprint
+   * had to be cut into date ranges read strictly one after another. Lists have
+   * neither limit: several repositories share a request, and requests can
+   * overlap. A list that could not be read is reported, never taken as empty.
    */
-  private async searchPullsOpenedIn(
-    token: string,
-    owner: string,
+  private async readPullsOpenedIn(
+    repos: string[],
+    tokenFor: (repo: string) => Promise<string>,
     from: Date,
     to: Date,
     state: RunState,
     unverified: UnverifiedScope[],
-  ): Promise<PrNode[]> {
-    const q = `is:pr org:${owner} created:${searchStamp(from)}..${searchStamp(to)}`;
-    const query = `
-query SprintPulls($q: String!, $after: String) {
-  rateLimit { cost remaining resetAt }
-  search(query: $q, type: ISSUE, first: ${SPRINT_SEARCH_PAGE}, after: $after) {
-    issueCount
-    pageInfo { hasNextPage endCursor }
-    nodes { __typename ... on PullRequest { number repository { nameWithOwner } title state createdAt mergedAt closedAt updatedAt headRefName headRefOid author { login }
-      reviews(first: 1, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) { nodes { submittedAt } } } }
-  }
-}`;
-    const nodes: PrNode[] = [];
-    let after: string | undefined;
-    for (let page = 0; ; page++) {
-      if (state.stopped()) {
-        unverified.push(haltedScope(state, 'pull_requests'));
-        return nodes;
-      }
-      const res = await this.query<SearchData>(
+    onPull: (node: PrNode) => void,
+  ): Promise<void> {
+    const giveUp = (
+      repoFullName: string,
+      reason: UnverifiedReason,
+      detail: string,
+    ) =>
+      unverified.push({ kind: 'pull_requests', repoFullName, reason, detail });
+
+    /** Reads one page of each slot's list; returns the slots with more to read. */
+    const read = async (
+      token: string,
+      slots: PullSlot[],
+    ): Promise<PullSlot[]> => {
+      if (state.stopped()) return slots; // The caller reports the halt, once.
+      const vars: Record<string, unknown> = {};
+      slots.forEach((slot, i) => {
+        const [owner, name] = slot.repo.split('/');
+        vars[`o${i}`] = owner;
+        vars[`n${i}`] = name;
+        vars[`c${i}`] = slot.cursor ?? null;
+      });
+      const res = await this.query<
+        Record<string, { pullRequests?: PullConnection | null } | null>
+      >(
         token,
-        query,
-        { q, after },
+        `
+query SprintPulls(${slots.map((_, i) => `$o${i}: String!, $n${i}: String!, $c${i}: String`).join(', ')}) {
+  rateLimit { cost remaining resetAt }
+  ${slots
+    .map(
+      (_, i) =>
+        `r${i}: repository(owner: $o${i}, name: $n${i}) { pullRequests(first: ${SPRINT_PULLS_PAGE}, after: $c${i}, orderBy: { field: CREATED_AT, direction: DESC }) { pageInfo { hasNextPage endCursor } nodes { ${SPRINT_PULL_FIELDS} } } }`,
+    )
+    .join('\n  ')}
+}`,
+        vars,
         state,
       );
       state.observe(res);
-      const search = res.data?.search;
-      if (!search || erroredUnder(res, 'search')) {
-        unverified.push({
-          kind: 'pull_requests',
-          reason: failureReason(res),
-          detail: `GitHub search "${q}" did not complete.`,
-        });
-        return nodes;
-      }
-      const count = search.issueCount ?? 0;
-      if (page === 0 && count > SEARCH_CEILING) {
-        const span = to.getTime() - from.getTime();
-        if (span > MIN_SEARCH_SPAN_MS) {
-          const mid = new Date(from.getTime() + Math.floor(span / 2));
-          // One half after the other: GitHub throttles parallel searches.
-          const halves: PrNode[] = [];
-          for (const [a, b] of [
-            [from, mid],
-            [new Date(mid.getTime() + 1000), to],
-          ]) {
-            halves.push(
-              ...(await this.searchPullsOpenedIn(
-                token,
-                owner,
-                a,
-                b,
-                state,
-                unverified,
-              )),
-            );
-          }
-          return halves;
+
+      if (!res.data || res.failed) {
+        // `observe` halted the run: hand the slots back unread.
+        if (res.rateLimitedUntil && !res.forbidden) return slots;
+        // One repository may be what GitHub cannot serve; find it.
+        if (slots.length > 1 && !res.forbidden) {
+          const mid = Math.ceil(slots.length / 2);
+          return [
+            ...(await read(token, slots.slice(0, mid))),
+            ...(await read(token, slots.slice(mid))),
+          ];
         }
-        unverified.push({
-          kind: 'pull_requests',
-          reason: 'truncated',
-          detail: `GitHub search "${q}" matched ${count} results in under an hour; it returns at most ${SEARCH_CEILING}.`,
+        for (const slot of slots) {
+          giveUp(
+            slot.repo,
+            failureReason(res),
+            'Reading this repository’s pull requests failed.',
+          );
+        }
+        return [];
+      }
+
+      const more: PullSlot[] = [];
+      slots.forEach((slot, i) => {
+        const repository = res.data?.[`r${i}`];
+        const list = repository?.pullRequests;
+        if (!list) {
+          const refused = repository !== null && repository !== undefined;
+          giveUp(
+            slot.repo,
+            refused ? 'failed' : 'not_found',
+            refused
+              ? 'GitHub returned no pull request list for this repository.'
+              : 'GitHub returned no such repository for this token (renamed, deleted, or no access).',
+          );
+          return;
+        }
+        if (erroredUnder(res, `r${i}`)) {
+          giveUp(
+            slot.repo,
+            'failed',
+            'GitHub returned an error for this repository’s pull requests.',
+          );
+          return;
+        }
+        let pastWindow = false;
+        for (const node of list.nodes ?? []) {
+          if (!node?.createdAt) continue;
+          const openedAt = new Date(node.createdAt);
+          if (openedAt < from) pastWindow = true;
+          else if (openedAt <= to) onPull(node);
+        }
+        if (pastWindow || !list.pageInfo?.hasNextPage) return;
+        if (!list.pageInfo.endCursor) {
+          giveUp(
+            slot.repo,
+            'truncated',
+            'GitHub said this repository has more pull requests but not where to read on.',
+          );
+          return;
+        }
+        more.push({ repo: slot.repo, cursor: list.pageInfo.endCursor });
+      });
+      return more;
+    };
+
+    const byToken = new Map<string, PullSlot[]>();
+    for (const repo of repos) {
+      const token = await tokenFor(repo);
+      if (!token) {
+        giveUp(
+          repo,
+          'no_token',
+          'No token is stored for this repository’s connection.',
+        );
+        continue;
+      }
+      byToken.set(token, [...(byToken.get(token) ?? []), { repo }]);
+    }
+    for (const [token, all] of byToken) {
+      let slots = all;
+      while (slots.length > 0) {
+        if (state.stopped()) {
+          unverified.push(haltedScope(state, 'pull_requests'));
+          return;
+        }
+        const chunks: PullSlot[][] = [];
+        for (let i = 0; i < slots.length; i += SPRINT_PULLS_BATCH) {
+          chunks.push(slots.slice(i, i + SPRINT_PULLS_BATCH));
+        }
+        const more: PullSlot[] = [];
+        await forEachBounded(chunks, REPO_CONCURRENCY, async (chunk) => {
+          more.push(...(await read(token, chunk)));
         });
+        slots = more;
       }
-      for (const n of search.nodes ?? []) {
-        if (n?.__typename === 'PullRequest') nodes.push(n);
-      }
-      if (!search.pageInfo?.hasNextPage || nodes.length >= SEARCH_CEILING) {
-        return nodes;
-      }
-      after = search.pageInfo.endCursor ?? undefined;
     }
   }
 

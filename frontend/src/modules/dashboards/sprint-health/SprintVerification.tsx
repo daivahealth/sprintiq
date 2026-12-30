@@ -1,21 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Badge,
   Button,
-  Card,
-  FilterBar,
   ProvenanceNote,
   TableBodyRow,
   TableHeadRow,
 } from '../../../components/ui';
-import { MultiSelect } from '../../../components/multi-select';
 import { ApiError } from '../../../lib/api/client';
-import { useScope } from '../../../lib/scope';
+import { useAuthStore } from '../../../lib/stores/auth-store';
 import { timeAgo } from '../../../lib/utils';
-import { FreshnessNote } from '../FreshnessNote';
-import { useProjects } from '../useCatalog';
-import { useSprintCatalog } from '../useInsights';
-import { ErrorCard, LoadingCard, SprintPicker } from '../widgets';
+import { ErrorCard } from '../widgets';
 import { BASIS_HELP, COLUMN_HELP, STATUS_HELP, metricHelp } from './commit-activity-help';
 import { Tip } from './metal';
 import { Panel, SectionTitle } from './parts';
@@ -42,89 +36,75 @@ import {
   formatValue,
   shortRef,
   sourceLink,
+  verifyControl,
 } from './verification-format';
 
 /**
- * Sprint Health → Verification (ADR-0017, admins only): check a sprint's Code
- * Commit Activity tiles against Jira and GitHub, record by record. A run is
- * queued here and executed on a worker; it stores identifiers and cause codes
- * only, and a record's details are read live, when you open it.
+ * Verify, under the Board's Code Commit Activity tiles (ADR-0017, admins
+ * only): check those tiles against Jira and GitHub, record by record. The run
+ * executes on a worker and its state is read from the stored run, so leaving
+ * the page neither stops nor resets it. Other roles render nothing and send
+ * no request.
  */
-export function SprintHealthVerificationPage() {
-  const { scope, setScope } = useScope();
-  const [projectSearch, setProjectSearch] = useState('');
-  const projects = useProjects(projectSearch);
-  const catalog = useSprintCatalog(scope.projects);
-  const sprint = scope.sprint;
-  const runs = useVerificationRuns(sprint, scope.projects);
+export function SprintVerification(props: { sprint: string; projects: string[] }) {
+  const isAdmin = useAuthStore((s) => s.user?.roles.includes('admin') ?? false);
+  if (!isAdmin) return null;
+  // Keyed by scope: another sprint starts closed, with no leftover error.
+  return (
+    <SprintVerificationControls key={`${props.sprint}:${props.projects.join(',')}`} {...props} />
+  );
+}
+
+export function SprintVerificationControls({
+  sprint,
+  projects,
+}: {
+  sprint: string;
+  projects: string[];
+}) {
+  const runs = useVerificationRuns(sprint, projects);
   const start = useStartVerification();
+  const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
 
   const list = runs.data?.runs ?? [];
-  const current = list.find((r) => r.id === selected) ?? list[0];
-  useEffect(() => setSelected(null), [sprint, scope.projects]);
-  const running = list.some(isActive);
-  const startError =
-    start.error instanceof ApiError && start.error.status === 409
-      ? 'A verification of this sprint and scope is already running.'
-      : start.error
-        ? 'The run could not be started.'
-        : null;
+  const control = verifyControl(list);
+  const finished = list.filter((r) => !isActive(r));
+  const current = finished.find((r) => r.id === selected) ?? finished[0];
+  // A 409 means someone else's run is active; the refreshed list shows it.
+  const startFailed =
+    start.error && !(start.error instanceof ApiError && start.error.status === 409);
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
-      <div>
-        <h2 className="text-xl font-bold tracking-[-0.035em] text-fg">Verification</h2>
-        <p className="text-sm text-fg-subtle">
-          Check the commit-activity tiles of a sprint against Jira and GitHub, record by record.
-          Runs are kept for two years. Admins only; every view is logged.
-        </p>
-      </div>
-
-      <FilterBar className="rounded-xl border bg-surface px-5 py-4">
-        <MultiSelect
-          label="Projects"
-          options={(projects.data?.items ?? []).map((p) => p.key)}
-          selected={scope.projects}
-          onChange={(next) => setScope({ projects: next, repos: [] })}
-          onSearch={setProjectSearch}
-          loading={projects.isLoading}
-          emptyText="No projects found"
-        />
-        <SprintPicker
-          sprints={catalog.data?.items ?? []}
-          selected={sprint}
-          onChange={(externalId) => setScope({ sprint: externalId })}
-          placeholder={catalog.isLoading ? 'Loading sprints…' : 'Select a sprint…'}
-        />
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-3">
         <Button
-          disabled={!sprint || running || start.isPending}
-          onClick={() => sprint && start.mutate({ sprint, projects: scope.projects })}
+          size="sm"
+          variant="secondary"
+          title="Check these tiles against Jira and GitHub. Admins only; every view is logged."
+          disabled={control.running || start.isPending || runs.isLoading}
+          onClick={() => start.mutate({ sprint, projects })}
         >
-          {running ? 'Running…' : 'Run verification'}
+          {start.isPending ? 'Starting…' : control.label}
         </Button>
-        <FreshnessNote />
-      </FilterBar>
-      {startError && <p className="text-sm text-danger-fg">{startError}</p>}
-
-      {!sprint && (
-        <Card>
-          <p className="text-sm text-fg-subtle">
-            Pick the projects and a sprint — open or closed — to see its past runs or start one.
-          </p>
-        </Card>
-      )}
-      {runs.isLoading && <LoadingCard />}
+        {current && (
+          <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? 'Hide results' : 'View results'}
+          </Button>
+        )}
+        <span className="text-xs text-fg-subtle" aria-live="polite">
+          {control.note}
+        </span>
+      </div>
+      {startFailed && <p className="text-sm text-danger-fg">The run could not be started.</p>}
       {runs.isError && <ErrorCard error={runs.error} />}
-      {sprint && runs.data && list.length === 0 && (
-        <Card>
-          <p className="text-sm text-fg-subtle">No run for this sprint and scope yet.</p>
-        </Card>
-      )}
-
-      {current && <RunReport run={current} />}
-      {list.length > 1 && (
-        <PastRuns runs={list} selected={current?.id ?? null} onSelect={setSelected} />
+      {open && current && (
+        <>
+          <RunReport key={current.id} run={current} />
+          {finished.length > 1 && (
+            <PastRuns runs={finished} selected={current.id} onSelect={setSelected} />
+          )}
+        </>
       )}
     </div>
   );
@@ -150,17 +130,6 @@ function Explained({
 }
 
 function RunReport({ run }: { run: VerificationRun }) {
-  if (isActive(run)) {
-    return (
-      <Panel>
-        <SectionTitle title="Run in progress" />
-        <p className="text-sm text-fg-subtle">
-          {run.status === 'queued' ? 'Waiting for a worker' : 'Reading Jira and GitHub'} — started{' '}
-          {timeAgo(run.startedAt ?? run.requestedAt)}. This page refreshes by itself.
-        </p>
-      </Panel>
-    );
-  }
   const summary = run.summary;
   const notes = Object.entries(summary?.notes ?? {});
   return (
@@ -176,36 +145,39 @@ function RunReport({ run }: { run: VerificationRun }) {
       {run.error && <p className="mb-3 text-sm text-danger-fg">{run.error}</p>}
 
       {summary && (
-        <table className="w-full text-sm">
-          <thead>
-            <TableHeadRow>
-              <th className="py-2 text-left">Metric</th>
-              <th className="text-right"><Explained text="SprintIQ" help={COLUMN_HELP.sprintiq} align="end" /></th>
-              <th className="text-right"><Explained text="Jira/GitHub" help={COLUMN_HELP.source} align="end" /></th>
-              <th className="text-right"><Explained text="Difference" help={COLUMN_HELP.difference} align="end" /></th>
-              <th className="text-left pl-4"><Explained text="Basis" help={COLUMN_HELP.basis} align="end" /></th>
-              <th className="text-left"><Explained text="Complete" help={COLUMN_HELP.complete} align="end" /></th>
-            </TableHeadRow>
-          </thead>
-          <tbody>
-            {summary.metrics.map((m) => (
-              <TableBodyRow key={m.metric} hoverable={false}>
-                <td className="py-2 text-fg">
-                  <Explained text={METRIC_LABEL[m.metric]} help={metricHelp(m.metric)} />
-                </td>
-                <td className="text-right tabular-nums">{formatValue(m.sprintiq)}</td>
-                <td className="text-right tabular-nums">{formatValue(m.source)}</td>
-                <td className="text-right tabular-nums">{formatDelta(m)}</td>
-                <td className="pl-4 text-fg-muted">
-                  <Explained text={BASIS_LABEL[m.basis]} help={BASIS_HELP[m.basis]} align="end" />
-                </td>
-                <td className={m.complete ? 'text-fg-muted' : 'text-warning-fg'}>
-                  {m.complete ? 'Yes' : 'Partly read'}
-                </td>
-              </TableBodyRow>
-            ))}
-          </tbody>
-        </table>
+        // Scrolls on phones only: a scroll box would cut off the tooltips.
+        <div className="max-sm:overflow-x-auto">
+          <table className="w-full text-sm max-sm:min-w-[32rem]">
+            <thead>
+              <TableHeadRow>
+                <th className="py-2 text-left">Metric</th>
+                <th className="text-right"><Explained text="SprintIQ" help={COLUMN_HELP.sprintiq} align="end" /></th>
+                <th className="text-right"><Explained text="Jira/GitHub" help={COLUMN_HELP.source} align="end" /></th>
+                <th className="text-right"><Explained text="Difference" help={COLUMN_HELP.difference} align="end" /></th>
+                <th className="text-left pl-4"><Explained text="Basis" help={COLUMN_HELP.basis} align="end" /></th>
+                <th className="text-left"><Explained text="Complete" help={COLUMN_HELP.complete} align="end" /></th>
+              </TableHeadRow>
+            </thead>
+            <tbody>
+              {summary.metrics.map((m) => (
+                <TableBodyRow key={m.metric} hoverable={false}>
+                  <td className="py-2 text-fg">
+                    <Explained text={METRIC_LABEL[m.metric]} help={metricHelp(m.metric)} />
+                  </td>
+                  <td className="text-right tabular-nums">{formatValue(m.sprintiq)}</td>
+                  <td className="text-right tabular-nums">{formatValue(m.source)}</td>
+                  <td className="text-right tabular-nums">{formatDelta(m)}</td>
+                  <td className="pl-4 text-fg-muted">
+                    <Explained text={BASIS_LABEL[m.basis]} help={BASIS_HELP[m.basis]} align="end" />
+                  </td>
+                  <td className={m.complete ? 'text-fg-muted' : 'text-warning-fg'}>
+                    {m.complete ? 'Yes' : 'Partly read'}
+                  </td>
+                </TableBodyRow>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       {summary && (summary.unmapped.github > 0 || summary.unmapped.jira > 0) && (
         <p className="mt-2 text-xs text-fg-subtle">

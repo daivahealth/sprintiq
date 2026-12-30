@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../../lib/api/client';
 
 /**
- * Sprint Health → Verification (ADR-0017, admin only). Mirrors backend
+ * Sprint verification (ADR-0017, admin only). Mirrors backend
  * `sprint-verification.service.ts`: runs carry identifiers and cause codes,
  * never names; a record's details are read live from Jira or GitHub.
  */
@@ -124,8 +124,8 @@ export function useStartVerification() {
   return useMutation({
     mutationFn: (body: { sprint: string; projects: string[] }) =>
       api.post<{ id: string }>(BASE, body),
-    onSettled: () =>
-      void queryClient.invalidateQueries({ queryKey: [RUNS_KEY] }),
+    // Returned, so the mutation stays pending until the list has the new run.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: [RUNS_KEY] }),
   });
 }
 

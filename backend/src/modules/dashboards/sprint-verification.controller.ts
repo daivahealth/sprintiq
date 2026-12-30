@@ -71,8 +71,9 @@ function projectsParam(raw?: string): string[] | undefined {
 }
 
 /**
- * Sprint Health → Verification (ADR-0017): admin-only, read-only checks of
- * the Code Commit Activity tiles against Jira and GitHub. Every route is
+ * Sprint verification (ADR-0017), started from the Sprint Health board:
+ * admin-only, read-only checks of the Code Commit Activity tiles against Jira
+ * and GitHub. Every route is
  * admin-only, takes the tenant from the JWT and reads rows by `{id, tenantId}`,
  * so another tenant's run id is a 404. Every call is audit-logged; the source
  * drill-down strictly, before it reads anything.

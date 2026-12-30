@@ -7,7 +7,9 @@ import {
   formatDiffs,
   shortRef,
   sourceLink,
+  verifyControl,
 } from './verification-format';
+import type { RunStatus } from './verification-api';
 
 const SHA = 'abcdef1234567890abcdef1234567890abcdef12';
 
@@ -48,5 +50,36 @@ describe('verification-format', () => {
       'parentCount: SprintIQ 1 · source 2',
     ]);
     expect(formatDiffs(undefined)).toEqual([]);
+  });
+});
+
+describe('verifyControl', () => {
+  const run = (status: RunStatus) => ({
+    status,
+    requestedAt: new Date(Date.now() - 6 * 60_000).toISOString(),
+    startedAt: status === 'queued' ? null : new Date(Date.now() - 5 * 60_000).toISOString(),
+    finishedAt: null as string | null,
+  });
+  const finished = (status: RunStatus) => ({ ...run(status), finishedAt: new Date().toISOString() });
+
+  it('offers a run when there has been none', () => {
+    expect(verifyControl([])).toEqual({ label: 'Verify', running: false, note: null });
+  });
+
+  it('shows a run in progress from the stored row alone, so a page change cannot reset it', () => {
+    const queued = verifyControl([run('queued'), finished('match')]);
+    expect(queued).toMatchObject({ label: 'Verifying…', running: true });
+    expect(queued.note).toContain('Waiting to start');
+    const running = verifyControl([run('running')]);
+    expect(running.running).toBe(true);
+    expect(running.note).toContain('You can leave this page');
+  });
+
+  it('says when the last run was, never how it went', () => {
+    const notes = (['match', 'discrepancies', 'incomplete', 'failed'] as RunStatus[]).map(
+      (s) => verifyControl([finished(s)]).note,
+    );
+    expect(new Set(notes).size).toBe(1);
+    expect(notes[0]).toMatch(/^Last run /);
   });
 });

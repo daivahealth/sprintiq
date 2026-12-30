@@ -6,7 +6,7 @@ export const ASSIGNED_MEANING =
 
 /**
  * What each Code Commit Activity title means, in plain words — shown on the
- * Board's tiles and beside the same metrics on the Verification page, so the
+ * Board's tiles and beside the same metrics in the verification results, so the
  * two cannot explain one number differently. The rules themselves are
  * METRICS.md `sprint_commit_activity`; change this copy when they change.
  */
