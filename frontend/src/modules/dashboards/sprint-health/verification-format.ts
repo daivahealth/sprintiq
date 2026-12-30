@@ -1,13 +1,16 @@
-import type {
-  ItemCategory,
-  MetricBasis,
-  RunStatus,
-  SummaryRow,
-  VerificationItem,
-  VerificationMetric,
+import { timeAgo } from '../../../lib/utils';
+import {
+  isActive,
+  type ItemCategory,
+  type MetricBasis,
+  type RunStatus,
+  type SummaryRow,
+  type VerificationItem,
+  type VerificationMetric,
+  type VerificationRun,
 } from './verification-api';
 
-/** Pure labels and links for the Verification tab — tested without a DOM. */
+/** Pure labels and links for sprint verification — tested without a DOM. */
 
 export const METRIC_LABEL: Record<VerificationMetric, string> = {
   committers: 'Developers who committed',
@@ -148,4 +151,33 @@ export function formatDiffs(diffs: VerificationItem['diffs']): string[] {
   return Object.entries(diffs ?? {}).map(
     ([field, [sq, src]]) => `${field}: SprintIQ ${String(sq)} · source ${String(src)}`,
   );
+}
+
+/**
+ * What the board's Verify button says. Derived only from the stored runs, so
+ * it reads the same after a page change, a reload or in another browser. It
+ * never says how a run went: a result on the board needs a new decision
+ * (ADR-0017).
+ */
+export function verifyControl(
+  runs: Pick<VerificationRun, 'status' | 'requestedAt' | 'startedAt' | 'finishedAt'>[],
+): { label: string; running: boolean; note: string | null } {
+  const active = runs.find(isActive);
+  if (active) {
+    const stage =
+      active.status === 'queued'
+        ? 'Waiting to start'
+        : `Reading Jira and GitHub, started ${timeAgo(active.startedAt ?? active.requestedAt)}`;
+    return {
+      label: 'Verifying…',
+      running: true,
+      note: `${stage}. This usually takes 8–10 minutes. You can leave this page.`,
+    };
+  }
+  const last = runs[0];
+  return {
+    label: 'Verify',
+    running: false,
+    note: last ? `Last run ${timeAgo(last.finishedAt ?? last.requestedAt)}` : null,
+  };
 }
