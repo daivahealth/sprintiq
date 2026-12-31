@@ -478,20 +478,17 @@ export class InsightsController {
     const scope = parseList(projects);
     // Productivity is not here: its table names people and is admin-only, and
     // this response is open to every role (`team-activity/productivity`).
-    const [view, commitActivity, qualityCheck, workBreakdown] =
-      await Promise.all([
-        this.insights.sprintHealth(id, scope),
-        this.detail.commitActivity(id, scope),
-        this.detail.qualityCheck(id, scope),
-        this.detail.workBreakdown(id, scope),
-      ]);
+    const [view, commitActivity, workBreakdown] = await Promise.all([
+      this.insights.sprintHealth(id, scope),
+      this.detail.commitActivity(id, scope),
+      this.detail.workBreakdown(id, scope),
+    ]);
     if (!view) {
       throw new NotFoundException('Sprint not found.');
     }
     return {
       ...view,
       commitActivity,
-      qualityCheck,
       workBreakdown,
       computedAt: new Date().toISOString(),
     };
