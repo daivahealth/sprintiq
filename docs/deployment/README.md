@@ -101,6 +101,24 @@ If your platform runs the image's `CMD`, you get all of this for free. If it ove
 
 ---
 
+## 3.2 Frontend API address and CORS (temporary fix)
+
+> **Temporary fix.** The deployed frontend runs on the Vite dev server with `VITE_API_BASE_URL=` left blank, and relies on Vite's proxy to reach the API. The dev server is not meant for production; replace it with the reverse proxy below.
+
+**Cause.** The backend does not enable CORS. If `VITE_API_BASE_URL` holds the backend's own address (for example `http://<host>:3000`), the page on `:5173` calls a different origin and the browser blocks every request.
+
+**What to do now.** Leave the value blank in `frontend/.env` on the host, then restart the frontend. The browser calls `/api` on the page's own origin and Vite forwards it to `http://localhost:3000`, so the backend must run on the same machine. `.env` is not in git, so set it on each host, and check that no `.env.local` or environment variable overrides it.
+
+**Permanent fix (not yet done).** Serve the built `frontend/dist` from a reverse proxy that also forwards the API. Keep `VITE_API_BASE_URL` blank when building; the value is baked into the bundle. For example, with nginx:
+
+```nginx
+location /api/   { proxy_pass http://localhost:3000; }
+location /health { proxy_pass http://localhost:3000; }
+location /       { root /path/to/frontend/dist; try_files $uri /index.html; }
+```
+
+---
+
 ## 4. Production (Kubernetes)
 
 > **Status:** aspirational. `deploy/` currently contains only `pgadmin/servers.json` — there are no Helm/Kustomize manifests in the repo yet, and CI (`.github/workflows/ci.yml`) lints, builds and tests but does not deploy. Treat this section as the target shape, not a description of what runs today.
