@@ -10,6 +10,7 @@ import { DashboardsController } from './dashboards.controller';
 import { DashboardsService } from './dashboards.service';
 import { DeveloperRolesController } from './developer-roles.controller';
 import { InsightsController } from './insights.controller';
+import { QualityController } from './quality.controller';
 import { ReleasePlanController } from './release-plan.controller';
 import { SprintHealthPeopleController } from './sprint-health-people.controller';
 import { SprintVerificationController } from './sprint-verification.controller';
@@ -34,6 +35,7 @@ import { WatchlistExclusionsController } from './watchlist-exclusions.controller
     DashboardsController,
     CatalogController,
     InsightsController,
+    QualityController,
     ReleasePlanController,
     TeamActivityController,
     TrackedDevelopersController,

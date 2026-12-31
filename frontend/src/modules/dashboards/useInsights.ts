@@ -690,13 +690,20 @@ export interface ProductivityView {
   commitsWithoutLineChanges: number;
 }
 
-export interface QualityCheckView {
+/** `quality/summary` (backend `sprint-quality.ts`). */
+export interface QualitySummaryView {
+  /** Gross: includes stories later rolled back or reopened. */
   storiesReleased: number;
   rolledBack: number;
   rolledBackPct: number | null;
+  /** Stories in a released version with no date, so not placed in a sprint. */
+  storiesInUndatedReleases: number;
   bugsByPriority: { priority: string; count: number }[];
   bugsLogged: number;
+  /** Highest-priority bugs logged in the sprint and not yet done. */
+  highestOpen: number;
   bugsPerStoryReleased: number | null;
+  rule: string;
 }
 
 export interface CheckInDay {
@@ -821,7 +828,6 @@ export function useSprintHealth(sprint: string | null, projects: string[] = []) 
       api.get<
         SprintHealthView & {
           commitActivity: CommitActivityView | null;
-          qualityCheck: QualityCheckView | null;
           /** Missing from an older API; null when the sprint can't be resolved. */
           workBreakdown?: SprintWorkBreakdownView | null;
           computedAt: string;
@@ -850,6 +856,20 @@ export function useSprintProductivity(sprint: string, projects: string[]) {
       if (projects.length > 0) params.set('projectId', projects.join(','));
       return api.get<ProductivityView & { computedAt: string }>(
         `/api/team-activity/productivity?${params.toString()}`,
+      );
+    },
+  });
+}
+
+/** Stories released, their rollbacks, and bugs logged in the sprint. */
+export function useSprintQuality(sprint: string, projects: string[]) {
+  return useQuery({
+    queryKey: ['sprint-quality', sprint, projects.join(',')],
+    queryFn: () => {
+      const params = new URLSearchParams({ sprintId: sprint });
+      if (projects.length > 0) params.set('projectId', projects.join(','));
+      return api.get<QualitySummaryView & { computedAt: string }>(
+        `/api/quality/summary?${params.toString()}`,
       );
     },
   });

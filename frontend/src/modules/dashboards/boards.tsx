@@ -300,12 +300,9 @@ export function SprintHealthBoard() {
               ~4,000px down. The component and the API field are kept so it
               can be brought back — DASHBOARDS.md §4.1.4. */}
 
-          {/* commitActivity/qualityCheck can each independently
-              come back null — the backend returns null from those service
-              methods when a sprint can't be resolved for that metric, and the
-              route composes them with Promise.all. A null here degrades
-              to a quiet note rather than a crash that takes the rest of the
-              board with it. */}
+          {/* commitActivity can come back null when the sprint can't be
+              resolved for that metric. It degrades to a quiet note rather
+              than a crash that takes the rest of the board with it. */}
           {d.commitActivity ? (
             <div className="space-y-3">
               <CommitActivityTiles data={d.commitActivity} />
@@ -333,11 +330,10 @@ export function SprintHealthBoard() {
             projects={scope.projects}
           />
 
-          {d.qualityCheck ? (
-            <QualityCheckPanel data={d.qualityCheck} />
-          ) : (
-            <PanelUnavailable label="Quality check" />
-          )}
+          <QualityCheckPanel
+            sprint={d.sprint.externalId}
+            projects={scope.projects}
+          />
 
           {/* Also owns its own query/loading/error state, same reasoning as
               CheckInGrid above. */}

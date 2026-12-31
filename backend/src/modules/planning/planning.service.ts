@@ -724,6 +724,27 @@ export class PlanningService implements OnModuleInit {
   }
 
   /**
+   * Bugs created in Jira between two instants, whatever sprint they are in —
+   * most bugs are never given one.
+   */
+  listBugsCreatedBetween(
+    tenantId: string,
+    from: Date,
+    to: Date,
+    projectKeys: string[],
+  ): Promise<Pick<Story, 'priority' | 'statusCategory'>[]> {
+    return this.prisma.story.findMany({
+      where: {
+        tenantId,
+        type: 'bug',
+        sourceCreatedAt: { gte: from, lte: to },
+        ...(projectKeys.length > 0 ? { projectKey: { in: projectKeys } } : {}),
+      },
+      select: { priority: true, statusCategory: true },
+    });
+  }
+
+  /**
    * The sub-tasks of the given items, whatever sprint each is stored under.
    *
    * Jira moves a sub-task between sprints with its parent, without changing

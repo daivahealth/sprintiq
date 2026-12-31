@@ -63,6 +63,7 @@ import {
   median,
   rateAgainstMedian,
 } from './sprint-productivity';
+import { QUALITY_RULE_TEXT, QualitySummaryView } from './sprint-quality';
 
 /** The sprint's own elapsed window, clamped to now. */
 export interface SprintWindowDates {
@@ -404,15 +405,6 @@ export interface ReleaseCandidateView {
    * never fetched.
    */
   testExecution: null;
-}
-
-export interface QualityCheckView {
-  storiesReleased: number;
-  rolledBack: number;
-  rolledBackPct: number | null;
-  bugsByPriority: { priority: string; count: number }[];
-  bugsLogged: number;
-  bugsPerStoryReleased: number | null;
 }
 
 /** Canonical bug-priority ordering; any unknown name is appended after these. */
@@ -915,91 +907,106 @@ export class SprintHealthDetailService {
   }
 
   /**
-   * Releases, rollbacks and bug load — the release-quality signals that share
-   * this sprint's own status history.
+   * Stories released, their rollbacks, and bugs logged (METRICS.md
+   * `sprint_quality_check`). Null when the sprint is unknown or not started.
    *
-   * `rolledBack` is read from `IssueStatusHistory`, not the story row: a story
-   * that was reopened and then re-fixed shows an ordinary "done" as its
-   * current status, and only the transition timeline shows it ever left.
+   * Everything is placed by whole IST day. Jira stores a sprint ending on the
+   * 30th as midnight at the START of the 30th, so bounding at that instant
+   * would drop the last day's bugs from every sprint.
    */
-  async qualityCheck(
+  async qualitySummary(
     sprintExternalId: string,
     projects: string[] = [],
-  ): Promise<QualityCheckView | null> {
+  ): Promise<QualitySummaryView | null> {
     const tenantId = this.tenantContext.requireTenantId();
     const found = await this.sprintWindow(tenantId, sprintExternalId);
-    if (!found) {
+    if (!found || found.win.dayKeys.length === 0) {
       return null;
     }
-    const { win } = found;
+    const { dayKeys } = found.win;
+    const firstDay = dayKeys[0];
+    const lastDay = dayKeys[dayKeys.length - 1];
+    const from = istDayStart(firstDay);
+    const to = istDayEnd(lastDay);
 
-    const items = await this.planning.listItemsForSprint(
-      tenantId,
-      sprintExternalId,
-      projects,
+    const [items, bugs] = await Promise.all([
+      this.planning.listItemsForSprint(tenantId, sprintExternalId, projects),
+      this.planning.listBugsCreatedBetween(tenantId, from, to, projects),
+    ]);
+    const stories = items.filter(
+      (item) => item.type === 'story' && item.releases.length > 0,
     );
 
-    // Same discipline as `productivity`'s ticketsWorked: scoped to THIS
-    // SPRINT'S OWN item keys, and skipped entirely when there are none. Not
-    // because Prisma reads an empty `in` as "no filter" — it doesn't; `{ in:
-    // [] }` matches nothing, so the query would already return `[]` — this
-    // guard only saves the round trip when there is nothing to release or
-    // roll back without items.
-    const sprintKeys = items.map((item) => item.externalKey);
-    const transitions =
-      sprintKeys.length > 0
+    const releases =
+      stories.length > 0
+        ? await this.prisma.release.findMany({
+            where: {
+              tenantId,
+              released: true,
+              projectKey: {
+                in: [...new Set(stories.map((s) => s.projectKey))],
+              },
+              name: { in: [...new Set(stories.flatMap((s) => s.releases))] },
+            },
+            select: { projectKey: true, name: true, releaseDate: true },
+          })
+        : [];
+    // Version names repeat across projects, so a name alone is not a match.
+    const versionKey = (projectKey: string, name: string) =>
+      JSON.stringify([projectKey, name]);
+    const inSprint = new Set<string>();
+    const undated = new Set<string>();
+    for (const r of releases) {
+      const key = versionKey(r.projectKey, r.name);
+      if (!r.releaseDate) {
+        undated.add(key);
+        continue;
+      }
+      // Jira gives a calendar date, stored at UTC midnight: read it back as
+      // that date rather than as an instant.
+      const day = r.releaseDate.toISOString().slice(0, 10);
+      if (day >= firstDay && day <= lastDay) {
+        inSprint.add(key);
+      }
+    }
+    const carries = (story: Story, versions: Set<string>) =>
+      story.releases.some((name) =>
+        versions.has(versionKey(story.projectKey, name)),
+      );
+    const released = stories.filter((story) => carries(story, inSprint));
+
+    // From the transition history, not the current status: a story reopened
+    // and fixed again reads as an ordinary "done" today.
+    const reopened =
+      released.length > 0
         ? await this.prisma.issueStatusHistory.findMany({
             where: {
               tenantId,
-              externalKey: { in: sprintKeys },
-              transitionedAt: { gte: win.from, lte: win.to },
+              externalKey: { in: released.map((story) => story.externalKey) },
+              fromCategory: 'done',
+              toCategory: { not: 'done' },
+              transitionedAt: { gte: from, lte: to },
             },
-            select: {
-              externalKey: true,
-              fromCategory: true,
-              toCategory: true,
-            },
+            select: { externalKey: true },
           })
         : [];
-
-    const reachedDoneInWindow = new Set(
-      transitions
-        .filter((t) => t.toCategory === 'done')
-        .map((t) => t.externalKey),
-    );
-    const rolledBackKeys = new Set(
-      transitions
-        .filter((t) => t.fromCategory === 'done' && t.toCategory !== 'done')
-        .map((t) => t.externalKey),
-    );
-
-    const storiesReleased = items.filter(
-      (item) =>
-        item.releases.length > 0 &&
-        item.statusCategory === 'done' &&
-        reachedDoneInWindow.has(item.externalKey),
-    ).length;
-
-    const bugs = items.filter((item) => item.type === 'bug');
-    const bugsLogged = bugs.length;
+    const rolledBack = new Set(reopened.map((t) => t.externalKey)).size;
 
     return {
-      storiesReleased,
-      rolledBack: rolledBackKeys.size,
-      // Denominator is every item that ENTERED done in the window — released
-      // or not — not `storiesReleased`. `storiesReleased` additionally
-      // requires a release AND a CURRENT status of done, and a rollback by
-      // definition flips status away from done, so the old denominator
-      // excluded exactly the items the numerator counts: `pct` could exceed
-      // 100%, and the panel rendered a negative-width bar next to an
-      // over-wide one. `reachedDoneInWindow` has no such requirement, so
-      // every rollback (which can only happen to an item that was in `done`)
-      // is counted against a population it is a genuine subset of.
-      rolledBackPct: pct(rolledBackKeys.size, reachedDoneInWindow.size),
+      storiesReleased: released.length,
+      rolledBack,
+      rolledBackPct: pct(rolledBack, released.length),
+      storiesInUndatedReleases: stories.filter(
+        (story) => !carries(story, inSprint) && carries(story, undated),
+      ).length,
       bugsByPriority: bugsByPriority(bugs),
-      bugsLogged,
+      bugsLogged: bugs.length,
+      highestOpen: bugs.filter(
+        (bug) => bug.priority === 'Highest' && bug.statusCategory !== 'done',
+      ).length,
       bugsPerStoryReleased:
-        storiesReleased > 0 ? round1(bugsLogged / storiesReleased) : null,
+        released.length > 0 ? round1(bugs.length / released.length) : null,
+      rule: QUALITY_RULE_TEXT,
     };
   }
 

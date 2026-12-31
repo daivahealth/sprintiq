@@ -172,7 +172,6 @@ describe('InsightsController.sprintHealth', () => {
       { sprintHealth: panel } as never,
       {
         commitActivity: panel,
-        qualityCheck: panel,
         workBreakdown: panel,
         productivity,
       } as never,
